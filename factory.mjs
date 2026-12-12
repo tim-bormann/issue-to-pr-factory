@@ -15,7 +15,7 @@ import { runItem } from './lib/stages.mjs';
 import { runBoard } from './lib/runs.mjs';
 import { downloadImage } from './lib/images.mjs';
 import { slots } from './lib/slots.mjs';
-import { recover, tick, cleanup, reportMerged, clearClosedStops, acquireLock, preflight, pollLine, loopState } from './lib/loop.mjs';
+import { recover, tick, cleanup, reportMerged, clearClosedStops, acquireLock, preflight, useOwnerAccount, gitIdentity, pollLine, loopState } from './lib/loop.mjs';
 import { driftWarnings, configuredPaths, firewallLine, pollText, portTakenWarning, setupNetworkWarning, staleBuildWarning } from './lib/startup.mjs';
 import { look, paint } from './lib/look.mjs';
 import { screen } from './lib/screen.mjs';
@@ -125,8 +125,11 @@ process.on('SIGTERM', () => process.emit('SIGINT'));
 try {
   // Copies a killed run left during its held-out checks. The lock is held, so none of them is in use (ADR 0009).
   ws.removeLeftoverCopies();
+  if (await useOwnerAccount(loopDeps)) log(`gh acts as ${cfg.owner}, the target's owner`);
   await preflight(loopDeps);
   await ws.ensureClone();
+  const who = await gitIdentity(loopDeps);
+  log(`commits as ${who.GIT_AUTHOR_NAME} <${who.GIT_AUTHOR_EMAIL}>`);
   if (!(await ws.hasRemoteBranch())) throw new Error(`base branch "${cfg.baseBranch}" not found on ${cfg.repo}`);
   const onBase = await ws.pathsOnBase();
   // A path the base branch ignores is meant to be missing, like targets/ in the factory itself.

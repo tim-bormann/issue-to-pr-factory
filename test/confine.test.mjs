@@ -360,3 +360,29 @@ test("inside the held-out checks the working folder has the worktree's path and 
   const r = await runChecks(dir, heldOutCfg(`test "$(pwd)" = '${dir}' && test -f node_modules/dep/index.js && test -f a.txt`), 4201, undefined, { home: tmpdir() });
   assert.equal(r.ok, true, r.output);
 });
+
+// A rule that picks the identity by the remote (as for several GitHub owners) reaches the factory's commits:
+// resolved in the factory's own clone, never only from the global user.name and user.email.
+test("resolveGitIdentity gives the identity git's rules pick for the clone's remote, and none for another remote", async () => {
+  const home = tempDir('home-');
+  const ruled = join(home, 'owner.gitconfig');
+  writeFileSync(ruled, '[user]\n\tname = Acme Owner\n\temail = owner@acme.invalid\n');
+  writeFileSync(join(home, '.gitconfig'), `[includeIf "hasconfig:remote.*.url:https://github.com/acme/**"]\n\tpath = ${ruled}\n`);
+  const clones = {};
+  for (const [name, url] of [['ours', 'https://github.com/acme/app.git'], ['other', 'https://github.com/someone/app.git']]) {
+    clones[name] = join(home, name);
+    await run('git', ['init', '-q', '--bare', clones[name]]);
+    await run('git', ['-C', clones[name], 'remote', 'add', 'origin', url]);
+  }
+  const code = "const { resolveGitIdentity, gitIdentityEnv } = await import(process.argv[1]); const r = await resolveGitIdentity(process.argv[2]); console.log(JSON.stringify([r, await gitIdentityEnv()]));";
+  const resolve = async (dir) => {
+    const r = await run(process.execPath, ['--input-type=module', '-e', code, new URL('../lib/confine.mjs', import.meta.url).href, dir], {
+      env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' }, inheritEnv: false,
+    });
+    return JSON.parse(r.stdout);
+  };
+  const owner = { GIT_AUTHOR_NAME: 'Acme Owner', GIT_AUTHOR_EMAIL: 'owner@acme.invalid', GIT_COMMITTER_NAME: 'Acme Owner', GIT_COMMITTER_EMAIL: 'owner@acme.invalid' };
+  assert.deepEqual(await resolve(clones.ours), [owner, owner]);
+  const none = { GIT_AUTHOR_NAME: '', GIT_AUTHOR_EMAIL: '', GIT_COMMITTER_NAME: '', GIT_COMMITTER_EMAIL: '' };
+  assert.deepEqual(await resolve(clones.other), [none, none]);
+});

@@ -10,7 +10,7 @@ import { createServer } from 'node:net';
 import scorePad from './fixtures/web-app-target.mjs';
 import { runItem } from '../lib/stages.mjs';
 import { tempDir } from './fakes/tmp.mjs';
-import { reportMerged, clearClosedStops } from '../lib/loop.mjs';
+import { reportMerged, clearClosedStops, useOwnerAccount, gitIdentity } from '../lib/loop.mjs';
 import { autoMergedOnPull, pullRequest } from '../lib/comments.mjs';
 
 const T = '2026-11-01T10:00:00Z', T2 = '2026-11-01T11:00:00Z';
@@ -944,4 +944,50 @@ describe('clearClosedStops', () => {
     await Promise.all(running.values());
     assert.deepEqual(d.labelsRemoved, ['5:agent:needs-human']);
   });
+});
+
+// A target with its own owner: gh acts as that owner when gh holds its login, whatever account is active.
+const ownerDeps = ({ active = 'dennis-brutski', owner = 'dennis-brutski', token = 'gho_owner', env: given = {} } = {}) => {
+  const env = /** @type {Record<string, string | undefined>} */ (given);
+  const calls = [];
+  return {
+    calls, env,
+    deps: {
+      cfg: { ...config, owner }, env,
+      gh: { authenticatedLogin: async () => active },
+      run: async (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { code: token ? 0 : 1, stdout: token ? `${token}\n` : '', stderr: '' }; },
+    },
+  };
+};
+test('useOwnerAccount leaves gh alone when the active account is the owner', async () => {
+  const o = ownerDeps();
+  assert.equal(await useOwnerAccount(o.deps), false);
+  assert.deepEqual(o.calls, []);
+  assert.equal(o.env.GH_TOKEN, undefined);
+});
+test("useOwnerAccount takes the owner's token when another account is active", async () => {
+  const o = ownerDeps({ active: 'someone-else', owner: 'Acme-Owner' });
+  assert.equal(await useOwnerAccount(o.deps), true);
+  assert.deepEqual(o.calls, ['gh auth token --hostname github.com --user Acme-Owner']);
+  assert.equal(o.env.GH_TOKEN, 'gho_owner');
+});
+test('useOwnerAccount keeps a GH_TOKEN that is already set', async () => {
+  const o = ownerDeps({ active: 'someone-else', env: { GH_TOKEN: 'mine' } });
+  assert.equal(await useOwnerAccount(o.deps), false);
+  assert.equal(o.env.GH_TOKEN, 'mine');
+});
+test('without a login for the owner gh stays as it is, and preflight refuses', async () => {
+  const o = ownerDeps({ active: 'mallory', owner: 'Acme-Owner', token: '' });
+  assert.equal(await useOwnerAccount(o.deps), false);
+  assert.equal(o.env.GH_TOKEN, undefined);
+  const d = fakes({ login: 'mallory' });
+  await assert.rejects(preflight({ ...d.deps, cfg: { ...d.deps.cfg, owner: 'Acme-Owner' } }), /mallory, not Acme-Owner/);
+});
+test('gitIdentity returns the identity git resolves for the target', async () => {
+  const id = { GIT_AUTHOR_NAME: 'Owner', GIT_AUTHOR_EMAIL: 'o@example.invalid', GIT_COMMITTER_NAME: 'Owner', GIT_COMMITTER_EMAIL: 'o@example.invalid' };
+  assert.deepEqual(await gitIdentity({ ws: { resolveIdentity: async () => id }, cfg: config }), id);
+});
+test('gitIdentity refuses to start when git has no identity for the target', async () => {
+  for (const id of [{ GIT_AUTHOR_NAME: '', GIT_AUTHOR_EMAIL: 'o@example.invalid' }, { GIT_AUTHOR_NAME: 'Owner', GIT_AUTHOR_EMAIL: '' }])
+    await assert.rejects(gitIdentity({ ws: { resolveIdentity: async () => id }, cfg: { ...config, repo: 'acme/app' } }), /no identity for acme\/app/);
 });

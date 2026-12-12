@@ -61,14 +61,14 @@ You need:
 - **Node.js 26 or newer.** If Node lives in your home folder but not in `~/.nvm` (fnm, volta, `~/.local`), add that folder to `runtimeRead` in `local.mjs` (step 1).
 - **Claude Code** (`claude`), logged in with your Claude account, with access to the models in `config.mjs`.
 - **`gh`**, logged in as you (`gh auth login`). For a **private repo**, also run `gh auth setup-git`: the factory clones, fetches and pushes over https.
-- **A git identity** (`git config --global user.name` and `user.email`).
+- **A git identity** (`git config --global user.name` and `user.email`). The factory takes the one git gives a commit in its own clone of the repository, so a rule in your git config that picks the identity by the remote (`includeIf "hasconfig:remote.*.url:https://github.com/<owner>/**"`) gives each repository its owner's. It does not start when git has none for the repository.
 
 Then:
 1. Create `local.mjs` next to `config.mjs` for your own settings. It is git-ignored and goes over `config.mjs`; the file for one repository (step 2) goes over both. Settings you change on the cockpit page are saved in a git-ignored `local.web.json`, which goes over all three. With `npm run start:local`, the local block's model and budget win over `local.web.json`, and the page cannot change them in that mode.
    ```js
    export default { owner: 'your-github-login', ownerName: 'Alex' };
    ```
-   `owner` is your GitHub login: only labels and comments by that account count, and `gh` must be logged in as it. The factory does not start without it. In the rest of this README, "you" means the owner. `ownerName` is what the agents call you.
+   `owner` is your GitHub login: only labels and comments by that account count, and `gh` must be logged in as it. The factory does not start without it. A repository's file (step 2) may set its own `owner`, for a repository you work on as another GitHub account: when `gh` holds a login for that account but another one is active, the factory uses that account's token for its own `gh` calls (agents never get it). In the rest of this README, "you" means the owner. `ownerName` is what the agents call you.
 2. Write `targets/<name>.mjs` for your repository, a **target** (fields in [Targets](docs/targets.md)). Targets are git-ignored, like `local.mjs`. A minimal one:
    ```js
    export default {

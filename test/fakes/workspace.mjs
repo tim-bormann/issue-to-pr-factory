@@ -31,6 +31,7 @@ export function fakeWorkspace(over = {}, root = '/f') {
     ensureWorktree: async (n) => ({ dir: paths(root, n).worktree, created: true }),
     removeWorktree: async () => {},
     listWorktrees: async () => [],
+    resolveIdentity: async () => ({ GIT_AUTHOR_NAME: 'Fake', GIT_AUTHOR_EMAIL: 'fake@example.invalid', GIT_COMMITTER_NAME: 'Fake', GIT_COMMITTER_EMAIL: 'fake@example.invalid' }),
     headInfo: async () => ({ sha: 'abc' }),
     againstBase: async () => fakeView(),
     protectedDiff: async (_dir, _sha, _paths) => '',
