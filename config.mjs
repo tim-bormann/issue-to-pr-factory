@@ -14,6 +14,7 @@ export const config = {
   runtimeRead: ['~/.nvm'], // home folders everything may read (the Node install)
   sandboxRead: [], // extra home folders agents, setup and checks may read
   setupWrite: [], // caches setup may write ('{runDir}/…' keeps them per target, never your own)
+  privateSources: [], // private git repositories setup takes dependencies from, [{ url, via: 'mirror' }] (ADR 0012); from the settings files only, never the page
   protectedFiles: [], protectedDirs: [], testDirs: [],
   testSupport: [], // fakes and contract tests in testDirs agents are asked to extend: lines only added there are a note, not a draft
   pollSec: 300,
