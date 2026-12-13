@@ -58,11 +58,17 @@ approve all / edit rows / skip?
 - The owner approves the whole table or edits rows; show it again after an edit and wait.
 - Setting a field approves no work: it labels nothing. Labelling stays one issue at a time, in step 5.
 
-Set each approved value, one call per issue:
+Set each approved value. First write the JSON to a temporary file, one per issue:
+
+```json
+{"issue_field_values":[{"field_id":<id>,"value":"High"}]}
+```
+
+Then one call per issue. Run every `gh` command on its own, never in a pipe, a loop or behind `&&`:
+in Claude Code's sandbox `gh` may have its login only as a plain command.
 
 ```sh
-echo '{"issue_field_values":[{"field_id":<id>,"value":"High"}]}' |
-  gh api -X POST repos/<repo>/issues/<n>/issue-field-values -H 'X-GitHub-Api-Version: 2026-03-10' --input -
+gh api -X POST repos/<repo>/issues/<n>/issue-field-values -H 'X-GitHub-Api-Version: 2026-03-10' --input <file>
 ```
 
 Put both fields of one issue in the same `issue_field_values` list. `field_id` is the field's

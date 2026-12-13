@@ -69,7 +69,8 @@ describe('factory approve issues: priority and effort', () => {
   });
 
   test('the skill says how to set a field value and how to find its id', () => {
-    assert.ok(SKILL.includes("gh api -X POST repos/<repo>/issues/<n>/issue-field-values -H 'X-GitHub-Api-Version: 2026-03-10' --input -"));
+    assert.ok(SKILL.includes("gh api -X POST repos/<repo>/issues/<n>/issue-field-values -H 'X-GitHub-Api-Version: 2026-03-10' --input <file>"));
+    assert.doesNotMatch(SKILL, /\|\s*gh |--input -(?!\S)/, 'no gh behind a pipe');
     assert.ok(SKILL.includes('{"issue_field_values":[{"field_id":<id>,"value":"High"}]}'));
     assert.match(SKILL, /fullDatabaseId/);
     assert.match(SKILL, /issueFields/);
