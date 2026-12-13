@@ -2,10 +2,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world } from './world.mjs';
 import { gate, clean, implement, settled, ok, factoryComments, polls } from './steps.mjs';
+
+// A private address no network interface of this machine has: webHost must be private, and some
+// machines hold any fixed one (WSL keeps 10.255.255.254 on its loopback).
+const ABSENT = (() => {
+  const held = new Set(Object.values(networkInterfaces()).flat().map((i) => i?.address));
+  for (let n = 254; n > 0; n -= 1) if (!held.has(`10.255.255.${n}`)) return `10.255.255.${n}`;
+  throw new Error('every address in 10.255.255.0/24 is on an interface here');
+})();
 
 const LINK = /cockpit: (http:\/\/127\.0\.0\.1:\d+\/\?t=([0-9a-f]{64}))/;
 
@@ -105,7 +114,7 @@ test('with webHost set, a port in use gives a warning that names webPort and the
   const taken = createServer();
   await new Promise((ok) => taken.listen(0, '127.0.0.1', () => ok(undefined)));
   const port = /** @type {import('node:net').AddressInfo} */ (taken.address()).port;
-  const w = await world({ settings: { webPort: port, webHost: '10.255.255.254' } });
+  const w = await world({ settings: { webPort: port, webHost: ABSENT } });
   try {
     const f = w.start();
     await w.until(() => LINK.test(f.output()), 20000, 'the cockpit line');
@@ -131,11 +140,11 @@ test('without a webPort setting the cockpit starts all the same', async () => {
 });
 
 test('a webHost no interface has gives a warning and the page runs on 127.0.0.1 only', async () => {
-  const w = await world({ settings: { webPort: 0, webHost: '10.255.255.254' } });
+  const w = await world({ settings: { webPort: 0, webHost: ABSENT } });
   try {
     const f = w.start();
     await w.until(() => LINK.test(f.output()), 20000, 'the cockpit line');
-    assert.match(f.output(), /warning: cockpit not on the home network: no network interface has 10\.255\.255\.254/);
+    assert.match(f.output(), new RegExp(`warning: cockpit not on the home network: no network interface has ${ABSENT.replaceAll('.', '\\.')}`));
     assert.doesNotMatch(f.output(), /cockpit \(home network\)|certificate fingerprint/);
     const [, link] = /** @type {RegExpMatchArray} */ (LINK.exec(f.output()));
     assert.equal((await fetch(link, { redirect: 'manual' })).status, 302);
