@@ -12,6 +12,7 @@
 | `confidenceThreshold` | 70 | the gate score an issue needs before it is built |
 | `maxTurns` | 150 | turns per agent session, unless `turns` sets one for its type |
 | `turns` | `{ gate: 30, review: 60, explore: 80, implement: 80 }` | turns per session type; fix, rework and merge get `maxTurns` |
+| `privateSourceWays` | `{}` | the way the next run takes a private source, by its URL, over the target's `privateSources` (`mirror` or `token`; ADR 0012). Set on the cockpit page, which saves it in `local.web.json`; a reset gives back the target's way. Each run's log says `setup takes <url> by <way>`. Its default is in `lib/settings.mjs` |
 | `commandMaxMin` | 20 | the longest time limit an agent may ask for on one command (Claude Code's `BASH_MAX_TIMEOUT_MS`); a command over it is ended and the agent is told it timed out. A target with slow tests (Playwright) can raise it |
 | `sessionIdleMin` | 25 | minutes without a new step before a session is stopped as stuck. Must be above `commandMaxMin`, since a running command shows no new step; the factory refuses to start otherwise |
 | `sessionTimeoutMin` | 120 | minutes per agent session in all, for one that keeps stepping without end |

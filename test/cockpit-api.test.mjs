@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { sourceLines } from '../lib/sources.mjs';
 import { cockpitRoutes } from '../lib/cockpit-api.mjs';
 import { config } from './fixtures/config.mjs';
 import { stopped, reasons } from '../lib/comments.mjs';
@@ -1146,4 +1147,30 @@ test('a refused write keeps the kept reads', async () => {
   await readAll();
   assert.equal(reads['all comments'], before['all comments']);
   assert.equal(reads['issue comments'], before['issue comments']);
+});
+
+test('the page chooses a private source\'s way for the next run, and a reset gives back the target\'s (ADR 0012)', async () => {
+  const A = 'https://github.com/me/lib-a', B = 'https://github.com/me/lib-b';
+  const target = { privateSources: [{ url: A, via: 'mirror' }, { url: B, via: 'token' }], setupTokenFile: '~/token' };
+  const { cfg, get, patch, reset, saved, lines } = await settingsSetup({ target });
+  assert.deepEqual(entry(await get(), 'privateSourceWays'), { key: 'privateSourceWays', value: {}, source: 'default', editable: true, applies: 'next run', fileValue: {} });
+  assert.equal((await patch({ privateSourceWays: { [A]: 'token' } })).status, 200);
+  assert.deepEqual(JSON.parse(/** @type {string} */ (saved())), { privateSourceWays: { [A]: 'token' } });
+  assert.deepEqual(sourceLines(cfg), [`setup takes ${A} by token (chosen on the cockpit page)`, `setup takes ${B} by token`]);
+  assert.ok(lines.includes(`cockpit: set privateSourceWays to {"${A}":"token"}`), lines.join('\n'));
+  const unknown = await patch({ privateSourceWays: { 'https://github.com/me/other': 'mirror' } });
+  assert.equal(unknown.status, 400);
+  assert.match(unknown.body.error, /privateSourceWays: https:\/\/github\.com\/me\/other is not in privateSources/);
+  assert.match((await patch({ privateSourceWays: { [A]: 'ftp' } })).body.error, /privateSourceWays must map private source URLs to a way: mirror or token/);
+  assert.equal((await reset('privateSourceWays')).status, 200);
+  assert.deepEqual(cfg.privateSourceWays, {});
+  assert.deepEqual(sourceLines(cfg), [`setup takes ${A} by mirror`, `setup takes ${B} by token`]);
+});
+
+test('the page cannot choose token for a source while setupTokenFile is not set', async () => {
+  const A = 'https://github.com/me/lib-a';
+  const { patch } = await settingsSetup({ target: { privateSources: [{ url: A, via: 'mirror' }] } });
+  const r = await patch({ privateSourceWays: { [A]: 'token' } });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /privateSourceWays: privateSources: https:\/\/github\.com\/me\/lib-a has via token, which needs setupTokenFile in local\.mjs/);
 });

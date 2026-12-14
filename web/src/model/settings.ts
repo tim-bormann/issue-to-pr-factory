@@ -12,6 +12,7 @@ export const DESCRIPTIONS: Record<string, string> = {
   gateModel: 'Model that decides if an issue is clear enough.',
   simpleModel: 'Model for small, mechanical sessions.',
   turns: 'Turn limit per session type.',
+  privateSourceWays: 'How the next run takes a private source: its URL, then mirror or token.',
   sessionIdleMin: 'Stop a session that has been quiet this long.',
   sessionTimeoutMin: 'Hard limit for one session.',
   checkTimeoutMin: 'Hard limit for one check run.',
@@ -48,6 +49,11 @@ export function parseField(key: string, text: string): unknown {
     if (t === '') return {};
     const pairs = t.split('·').map((p) => /^(\S+)\s+(\d+)$/.exec(p.trim()));
     return pairs.every(Boolean) ? Object.fromEntries(pairs.map((m) => [m![1], Number(m![2])])) : text;
+  }
+  if (key === 'privateSourceWays') {
+    if (t === '') return {};
+    const pairs = t.split(SEP.trim()).map((p) => /^(\S+)\s+(\S+)$/.exec(p.trim()));
+    return pairs.every(Boolean) ? Object.fromEntries(pairs.map((m) => [m![1], m![2]])) : text;
   }
   if (key === 'maxBudgetUsd' && t === '') return null;
   return NUMBER.test(t) ? Number(t) : t;

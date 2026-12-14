@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { run } from '../lib/exec.mjs';
-import { privateSourcesRefusal, mirrorOf, sourceAccess, syncMirrors, checkToken, TOKEN_VAR } from '../lib/sources.mjs';
+import { privateSourcesRefusal, mirrorOf, sourceAccess, syncMirrors, checkToken, TOKEN_VAR, waysRefusal, wayOf, sourceLines } from '../lib/sources.mjs';
 import { runChecks, runSetup } from '../lib/checks.mjs';
 import { loadSettings } from '../lib/settings.mjs';
 import { config } from '../config.mjs';
@@ -222,4 +222,24 @@ test("setup's git gets the token for a token source and for no other repository;
   assert.equal(r.ok, true, r.output);
   const checks = await runChecks(dir, { ...cfg, checks: [['sh', ['-c', `test -z "$${TOKEN_VAR}" && test -z "$GIT_CONFIG_COUNT"`]]] }, 4201);
   assert.equal(checks.ok, true, checks.output);
+});
+
+test("the page's way for a source goes over the files', and setup's access follows it", () => {
+  const cfg = { runDir: '/r', setupTokenFile: '~/t', privateSources: [{ url: URL_A, via: mirror }], privateSourceWays: { [URL_A]: 'token' } };
+  assert.equal(wayOf(cfg, cfg.privateSources[0]), 'token');
+  assert.equal(wayOf({ privateSources: cfg.privateSources }, cfg.privateSources[0]), 'mirror');
+  const { read, env } = sourceAccess(cfg, {}, 't0k');
+  assert.deepEqual(read, [], 'no mirror for a source the page switched to token');
+  assert.equal(env[TOKEN_VAR], 't0k');
+  assert.deepEqual(sourceLines(cfg), [`setup takes ${URL_A} by token (chosen on the cockpit page)`]);
+  assert.deepEqual(sourceLines({}), []);
+});
+
+test("the page's ways must name listed sources and be usable there", () => {
+  const list = [{ url: URL_A, via: mirror }];
+  assert.equal(waysRefusal({ privateSources: list }), null);
+  assert.equal(waysRefusal({ privateSources: list, setupTokenFile: '~/t', privateSourceWays: { [URL_A]: 'token' } }), null);
+  assert.equal(waysRefusal({ privateSources: list, privateSourceWays: { [URL_B]: 'mirror' } }), `privateSourceWays: ${URL_B} is not in privateSources`);
+  assert.match(String(waysRefusal({ privateSources: list, privateSourceWays: { [URL_A]: 'token' } })), /^privateSourceWays: privateSources: .*needs setupTokenFile/);
+  assert.equal(waysRefusal({}), null);
 });

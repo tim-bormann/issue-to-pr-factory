@@ -3971,3 +3971,12 @@ describe('embedded images', () => {
     assert.ok(d.agentCalls[0].prompt.includes(`src="${IMG}"`));
   });
 });
+
+test('the run log names the way setup takes each private source, the page\'s choice marked (ADR 0012)', async () => {
+  const d = fakes({ agent: [gate(40)] }), logs = [];
+  d.deps.log = (m) => logs.push(m);
+  const A = 'https://github.com/o/lib-a', B = 'https://github.com/o/lib-b';
+  d.deps.cfg = { ...d.deps.cfg, privateSources: [{ url: A, via: 'mirror' }, { url: B, via: 'mirror' }], privateSourceWays: { [B]: 'token' } };
+  await runItem(issue, 'implement', d.deps, 4201);
+  assert.deepEqual(logs.filter((m) => m.includes('setup takes')), [`#1 setup takes ${A} by mirror`, `#1 setup takes ${B} by token (chosen on the cockpit page)`]);
+});
