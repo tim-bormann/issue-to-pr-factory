@@ -16,7 +16,7 @@ import { runBoard } from './lib/runs.mjs';
 import { downloadImage } from './lib/images.mjs';
 import { slots } from './lib/slots.mjs';
 import { recover, tick, cleanup, reportMerged, clearClosedStops, acquireLock, preflight, useOwnerAccount, gitIdentity, pollLine, loopState } from './lib/loop.mjs';
-import { driftWarnings, configuredPaths, firewallLine, pollText, portTakenWarning, setupNetworkWarning, staleBuildWarning } from './lib/startup.mjs';
+import { driftWarnings, configuredPaths, firewallLine, pollText, portTakenWarning, setupNetworkWarning, setupTokenWarning, staleBuildWarning } from './lib/startup.mjs';
 import { look, paint } from './lib/look.mjs';
 import { screen } from './lib/screen.mjs';
 import { terminalLog } from './lib/live.mjs';
@@ -137,6 +137,8 @@ try {
   for (const w of driftWarnings(cfg, (p) => onBase.has(p) || ignored.has(p))) log(warning(w));
   const network = setupNetworkWarning(cfg);
   if (network) log(warning(network));
+  const token = setupTokenWarning(cfg);
+  if (token) log(warning(token));
   const labels = await gh.listLabels(cfg);
   for (const l of [...Object.values(cfg.triggers), ...Object.values(cfg.states), BACKLOG])
     if (!labels.includes(l)) { await gh.createLabel(cfg, l); log(`created label ${l}`); }

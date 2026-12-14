@@ -14,7 +14,8 @@ export const config = {
   runtimeRead: ['~/.nvm'], // home folders everything may read (the Node install)
   sandboxRead: [], // extra home folders agents, setup and checks may read
   setupWrite: [], // caches setup may write ('{runDir}/…' keeps them per target, never your own)
-  privateSources: [], // private git repositories setup takes dependencies from, [{ url, via: 'mirror' }] (ADR 0012); from the settings files only, never the page
+  privateSources: [], // private git repositories setup takes dependencies from, [{ url, via: 'mirror' | 'token' }] (ADR 0012); from the settings files only, never the page
+  setupTokenFile: null, // the file with the read-only token for privateSources via token; usually in local.mjs, since it is about your machine
   protectedFiles: [], protectedDirs: [], testDirs: [],
   testSupport: [], // fakes and contract tests in testDirs agents are asked to extend: lines only added there are a note, not a draft
   pollSec: 300,
