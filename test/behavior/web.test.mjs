@@ -6,6 +6,7 @@ import { networkInterfaces } from 'node:os';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world } from './world.mjs';
+import { tempDir } from '../fakes/tmp.mjs';
 import { gate, clean, implement, settled, ok, factoryComments, polls } from './steps.mjs';
 
 // A private address no network interface of this machine has: webHost must be private, and some
@@ -626,5 +627,32 @@ test('POST /api/factory/stop with no run going: the last state on the event stre
     assert.equal(await f.exited, 0, f.output());
     await reading;
     assert.equal(JSON.parse(got[got.length - 1]).phase, 'stopped', got.map((d) => JSON.parse(d).phase).join(' '));
+  } finally { w.close(); }
+});
+
+test("with webToken 'file' and no terminal, the output holds no token, and the bookmark outlives a restart", async () => {
+  const home = tempDir('factory-home-');
+  const port = await new Promise((done) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = /** @type {import("node:net").AddressInfo} */ (s.address()).port; s.close(() => done(p)); }); });
+  const w = await world({ settings: { webPort: port, webToken: 'file' }, home });
+  try {
+    const shown = `cockpit: http://127.0.0.1:${port}/ (the link: npm run cockpit-link -- demo)`;
+    const f = w.start();
+    await w.until(() => f.output().includes(shown), 20000, 'the cockpit line');
+    assert.doesNotMatch(f.output(), /[0-9a-f]{64}/, 'no token in the output');
+    const file = join(home, '.config', 'issue-to-pr-factory', 'cockpit', `token-${port}`);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    const token = readFileSync(file, 'utf8').trim();
+    const hello = await fetch(`http://127.0.0.1:${port}/?t=${token}`, { redirect: 'manual' });
+    assert.equal(hello.status, 302);
+    assert.match(String(hello.headers.get('set-cookie')), /; Max-Age=34560000$/);
+    const cookie = String(hello.headers.get('set-cookie')).split(';')[0];
+    f.signal('SIGINT');
+    await f.exited;
+    const again = w.start();
+    await w.until(() => again.output().includes(shown), 20000, 'the cockpit line after the restart');
+    const api = () => fetch(`http://127.0.0.1:${port}/api/settings`, { headers: { cookie } });
+    assert.equal((await api()).status, 200, 'the cookie of the first start still logs in');
+    rmSync(file);
+    assert.equal((await api()).status, 401, 'a removed token file logs the browser out (the control)');
   } finally { w.close(); }
 });

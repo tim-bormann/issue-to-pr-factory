@@ -428,3 +428,13 @@ describe('forEachTarget', () => {
     assert.deepEqual(report, [{ target: 'two', repo: 'me/two' }]);
   });
 });
+
+test("webToken is 'memory' by default; 'file' needs a fixed webPort; anything else is refused", async () => {
+  assert.equal((await loadSettings('one', { factoryRoot: root({ one: target() }) })).webToken, 'memory');
+  assert.equal((await loadSettings('one', { factoryRoot: root({ one: target({ webToken: 'file' }) }) })).webToken, 'file');
+  for (const webPort of [0, null]) {
+    await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target({ webToken: 'file', webPort }) }) }),
+      new RegExp(`webToken 'file' keeps the token per port, so it needs a fixed webPort, not ${webPort}`));
+  }
+  await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target({ webToken: 'disk' }) }) }), /webToken must be 'memory' or 'file', not "disk"/);
+});
