@@ -78,3 +78,16 @@ test('without an owner the factory does not start', async () => {
     assert.deepEqual(w.state().calls, []); // stopped before any gh call
   } finally { w.close(); }
 });
+
+test('startup warns when setup gets a token for a private source, and not without one', async () => {
+  const withToken = { privateSources: [{ url: 'https://github.com/o/lib', via: 'token' }], setupTokenFile: '/nonexistent' };
+  for (const { settings, warns } of [{ settings: withToken, warns: true }, { settings: {}, warns: false }]) {
+    const w = await world({ settings });
+    try {
+      const f = w.start();
+      await w.until(() => polls(f) >= 1, 10000, 'a poll');
+      assert.equal(/warning: setup gets the token in setupTokenFile for https:\/\/github\.com\/o\/lib/.test(f.output()), warns, JSON.stringify(settings));
+      f.signal('SIGINT'); await f.exited;
+    } finally { w.close(); }
+  }
+});

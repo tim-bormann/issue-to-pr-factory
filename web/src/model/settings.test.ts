@@ -26,6 +26,15 @@ test('a model field sends the name as typed', () => {
   expect(parseField('model', 'claude-sonnet-5-5')).toBe('claude-sonnet-5-5');
 });
 
+test('a private source ways field sends a map of URLs to ways, and empty as none chosen', () => {
+  const sep = ' ' + fieldText({ a: 1, b: 2 }).split(' ')[2] + ' '; // the separator the field shows between pairs
+  expect(parseField('privateSourceWays', `https://github.com/o/a token${sep}https://github.com/o/b mirror`))
+    .toEqual({ 'https://github.com/o/a': 'token', 'https://github.com/o/b': 'mirror' });
+  expect(parseField('privateSourceWays', '  ')).toEqual({});
+  expect(parseField('privateSourceWays', 'https://github.com/o/a')).toBe('https://github.com/o/a');
+  expect(fieldText({ 'https://github.com/o/a': 'token' })).toBe('https://github.com/o/a token');
+});
+
 test('a turns field sends a map of whole numbers', () => {
   expect(parseField('turns', 'gate 10 · implement 60')).toEqual({ gate: 10, implement: 60 });
   expect(parseField('turns', '')).toEqual({});

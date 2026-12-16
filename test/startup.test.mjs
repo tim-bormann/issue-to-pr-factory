@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { driftWarnings, firewallLine, pollText, portTakenWarning, setupNetworkWarning, staleBuildWarning } from '../lib/startup.mjs';
+import { driftWarnings, firewallLine, pollText, portTakenWarning, setupNetworkWarning, setupTokenWarning, staleBuildWarning } from '../lib/startup.mjs';
 
 const cfg = { target: 'demo', baseBranch: 'main', testDirs: ['test/', 'spec/'], protectedFiles: ['package.json', 'Makefile'], protectedDirs: ['gradle/'] };
 
@@ -66,4 +66,11 @@ test('portTakenWarning with webHost says the home network link changes and to gi
   assert.match(w, /home network link changes on every start/);
   assert.match(w, /own `webPort`/);
   assert.match(w, /targets\/demo\.mjs or local\.mjs/);
+});
+
+test('setupTokenWarning names every token source, and is null without one (ADR 0012)', () => {
+  assert.equal(setupTokenWarning({ privateSources: [{ url: 'https://github.com/o/a', via: 'token' }, { url: 'https://github.com/o/m', via: 'mirror' }, { url: 'https://github.com/o/b', via: 'token' }] }),
+    "setup gets the token in setupTokenFile for https://github.com/o/a, https://github.com/o/b: setup's code, which nobody has read, can read it and send it to the hosts it may reach (ADR 0012)");
+  assert.equal(setupTokenWarning({ privateSources: [{ url: 'https://github.com/o/m', via: 'mirror' }] }), null);
+  assert.equal(setupTokenWarning({}), null);
 });

@@ -181,7 +181,7 @@ describe('local.web.json: the settings changed on the cockpit page', () => {
     for (const key of ['setup', 'owner', 'autoMerge', 'webHost']) {
       const r = root({ one: target() });
       page(r, { pollSec: 30, [key]: 'x' });
-      await assert.rejects(loadSettings('one', { factoryRoot: r }), new RegExp(`^Error: local\\.web\\.json may only set: pollSec, maxParallel, maxParallelChecks, model,.*confidenceThreshold \\(not ${key}\\)$`), key);
+      await assert.rejects(loadSettings('one', { factoryRoot: r }), new RegExp(`^Error: local\\.web\\.json may only set: pollSec, maxParallel, maxParallelChecks, model,.*confidenceThreshold, privateSourceWays \\(not ${key}\\)$`), key);
     }
   });
   test('a value of the wrong type is refused, naming the file', async () => {
@@ -221,18 +221,18 @@ describe('local.web.json: the settings changed on the cockpit page', () => {
 describe('EDITABLE', () => {
   test('holds the operating settings, each with when a change applies; only maxParallelChecks waits for a restart', () => {
     assert.deepEqual(Object.keys(EDITABLE), ['pollSec', 'maxParallel', 'maxParallelChecks', 'model', 'gateModel', 'simpleModel', 'turns',
-      'sessionIdleMin', 'sessionTimeoutMin', 'checkTimeoutMin', 'maxBudgetUsd', 'confidenceThreshold']);
+      'sessionIdleMin', 'sessionTimeoutMin', 'checkTimeoutMin', 'maxBudgetUsd', 'confidenceThreshold', 'privateSourceWays']);
     assert.deepEqual(Object.fromEntries(Object.entries(EDITABLE).map(([k, e]) => [k, e.applies])), {
       pollSec: 'now', maxParallel: 'now', maxParallelChecks: 'restart', model: 'next session', gateModel: 'next session',
       simpleModel: 'next session', turns: 'next session', sessionIdleMin: 'now', sessionTimeoutMin: 'now', checkTimeoutMin: 'now',
-      maxBudgetUsd: 'next session', confidenceThreshold: 'next session',
+      maxBudgetUsd: 'next session', confidenceThreshold: 'next session', privateSourceWays: 'next run',
     });
   });
   test('each check takes the shared default and refuses the wrong type', () => {
     for (const [key, { check }] of Object.entries(EDITABLE)) {
       assert.equal(check(Object.hasOwn(config, key) ? config[key] : DEFAULTS[key]), null, key);
       assert.equal(typeof check('x'.repeat(key.endsWith('odel') ? 0 : 1)), 'string', key);
-      assert.equal(check({}) === null, key === 'turns', key); // an empty turns map leaves every type at maxTurns
+      assert.equal(check({}) === null, key === 'turns' || key === 'privateSourceWays', key); // an empty map leaves every type at maxTurns, every source at its file's way
     }
   });
   test('the checks say what is allowed', () => {
@@ -242,6 +242,9 @@ describe('EDITABLE', () => {
     assert.equal(EDITABLE.maxBudgetUsd.check(0), 'maxBudgetUsd must be null or a number above 0');
     assert.equal(EDITABLE.turns.check({ implement: 0 }), 'turns must map session types to whole numbers of at least 1');
     assert.equal(EDITABLE.turns.check([1]), 'turns must map session types to whole numbers of at least 1');
+    assert.equal(EDITABLE.privateSourceWays.check({ 'https://github.com/o/a': 'token' }), null);
+    assert.equal(EDITABLE.privateSourceWays.check({ 'https://github.com/o/a': 'ftp' }), 'privateSourceWays must map private source URLs to a way: mirror or token');
+    assert.equal(EDITABLE.privateSourceWays.check(['mirror']), 'privateSourceWays must map private source URLs to a way: mirror or token');
     assert.equal(EDITABLE.model.check(' '), 'model must be a model name');
   });
 });
@@ -424,4 +427,14 @@ describe('forEachTarget', () => {
     assert.equal(ok, true);
     assert.deepEqual(report, [{ target: 'two', repo: 'me/two' }]);
   });
+});
+
+test("webToken is 'memory' by default; 'file' needs a fixed webPort; anything else is refused", async () => {
+  assert.equal((await loadSettings('one', { factoryRoot: root({ one: target() }) })).webToken, 'memory');
+  assert.equal((await loadSettings('one', { factoryRoot: root({ one: target({ webToken: 'file' }) }) })).webToken, 'file');
+  for (const webPort of [0, null]) {
+    await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target({ webToken: 'file', webPort }) }) }),
+      new RegExp(`webToken 'file' keeps the token per port, so it needs a fixed webPort, not ${webPort}`));
+  }
+  await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target({ webToken: 'disk' }) }) }), /webToken must be 'memory' or 'file', not "disk"/);
 });

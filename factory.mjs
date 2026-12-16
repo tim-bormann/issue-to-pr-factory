@@ -16,7 +16,7 @@ import { runBoard } from './lib/runs.mjs';
 import { downloadImage } from './lib/images.mjs';
 import { slots } from './lib/slots.mjs';
 import { recover, tick, cleanup, reportMerged, clearClosedStops, acquireLock, preflight, useOwnerAccount, gitIdentity, pollLine, loopState } from './lib/loop.mjs';
-import { driftWarnings, configuredPaths, firewallLine, pollText, portTakenWarning, setupNetworkWarning, staleBuildWarning } from './lib/startup.mjs';
+import { driftWarnings, configuredPaths, firewallLine, pollText, portTakenWarning, setupNetworkWarning, setupTokenWarning, staleBuildWarning } from './lib/startup.mjs';
 import { look, paint } from './lib/look.mjs';
 import { screen } from './lib/screen.mjs';
 import { terminalLog } from './lib/live.mjs';
@@ -25,7 +25,7 @@ import { factoryStarted, stopping as stoppingLine, finishing, stopped, warning }
 import { startWeb } from './lib/web.mjs';
 import { cockpitRoutes } from './lib/cockpit-api.mjs';
 import { BACKLOG } from './lib/ready.mjs';
-import { newToken } from './lib/web-auth.mjs';
+import { tokenSource, LASTING_SEC } from './lib/cockpit-token.mjs';
 import { homeNetwork } from './lib/cert.mjs';
 /** @import { Config } from './lib/settings.mjs' */
 
@@ -137,6 +137,8 @@ try {
   for (const w of driftWarnings(cfg, (p) => onBase.has(p) || ignored.has(p))) log(warning(w));
   const network = setupNetworkWarning(cfg);
   if (network) log(warning(network));
+  const token = setupTokenWarning(cfg);
+  if (token) log(warning(token));
   const labels = await gh.listLabels(cfg);
   for (const l of [...Object.values(cfg.triggers), ...Object.values(cfg.states), BACKLOG])
     if (!labels.includes(l)) { await gh.createLabel(cfg, l); log(`created label ${l}`); }
@@ -148,9 +150,13 @@ try {
       if (stale) log(warning(stale));
       // With webHost set, the page also goes over HTTPS in the home network; without an address or certificate
       // there, a warning, and it stays on 127.0.0.1.
-      const home = cfg.webHost ? homeNetwork(cfg.webHost, { interfaces: networkInterfaces(), dir: join(homedir(), '.config', 'issue-to-pr-factory', 'cockpit'), now: Date.now() }) : null;
+      const cockpitDir = join(homedir(), '.config', 'issue-to-pr-factory', 'cockpit');
+      const home = cfg.webHost ? homeNetwork(cfg.webHost, { interfaces: networkInterfaces(), dir: cockpitDir, now: Date.now() }) : null;
       if (home?.error) log(warning(`cockpit not on the home network: ${home.error}`));
-      const token = newToken();
+      // With webToken 'file' the token outlives restarts, and so does the cookie (ADR 0011).
+      const lasting = cfg.webToken === 'file';
+      const token = tokenSource({ mode: lasting ? 'file' : 'memory', dir: cockpitDir, port: cfg.webPort });
+      token(); // read or made now, so a broken token file stops the page at start
       // The kill waits a moment, so the page gets its answer before the factory exits.
       const stopFactory = () => {
         if (!stopping) { interrupt(); return 'finish'; }
@@ -159,16 +165,20 @@ try {
       };
       const routes = cockpitRoutes({ cfg, gh, board, log, ws, settings, stopFactory,
         access: () => web && { url: web.url, lanUrl: web.lanUrl, lanLink: web.lanLink, fingerprint: home?.fingerprint ?? null } });
-      const start = (port) => startWeb({ port, state: view.state, dist: join(webDir, 'dist'), token, lan: home?.lan ?? undefined, routes, log });
+      const start = (port) => startWeb({ port, state: view.state, dist: join(webDir, 'dist'), token, lan: home?.lan ?? undefined, routes, log, maxAgeSec: lasting ? LASTING_SEC : null });
       // One factory runs per target, so a second one finds the port taken: it takes a free port instead.
       web = await start(cfg.webPort).catch((e) => {
         if (e.code !== 'EADDRINUSE' || cfg.webPort === 0) throw e;
         log(warning(portTakenWarning(cfg)));
         return start(0);
       });
-      out.print(`cockpit: ${web.link}`); // printed, never logged: the link holds the token, and the log feeds the page's state
+      // Printed, never logged: the link holds the token, and the log feeds the page's state. A lasting token
+      // without a terminal (a service, whose output is kept) is not printed at all: cockpit-link gives it.
+      const hidden = lasting && !process.stdout.isTTY;
+      const linkOf = (link) => (hidden ? `${new URL(link).origin}/ (the link: npm run cockpit-link -- ${cfg.target})` : link);
+      out.print(`cockpit: ${linkOf(web.link)}`);
       if (web.lanLink !== null) {
-        out.print(`cockpit (home network): ${web.lanLink}`);
+        out.print(`cockpit (home network): ${linkOf(web.lanLink)}`);
         out.print(`certificate fingerprint: ${home?.fingerprint}`);
         out.print(firewallLine(new URL(web.lanLink).hostname, Number(new URL(web.url).port))); // both listen on the same port
       } else if (web.lanError !== null) log(warning(`cockpit not on the home network: ${web.lanError}`));
