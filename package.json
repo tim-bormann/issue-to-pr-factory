@@ -13,7 +13,7 @@
     "prestart:local": "npm --prefix web run --silent build -- --logLevel error && echo 'cockpit build ok' || echo 'cockpit build failed, serving the old page'",
     "start:local": "node factory.mjs --local",
     "cockpit-link": "node cockpit-link.mjs",
-    "test": "node --test --experimental-test-coverage --test-coverage-include=\"lib/**\" --test-coverage-include=\"*.mjs\" --test-coverage-lines=99 --test-coverage-branches=97 --test-coverage-functions=97 test/*.test.mjs test/behavior/*.test.mjs",
+    "test": "node --import ./test/git-identity.mjs --test --experimental-test-coverage --test-coverage-include=\"lib/**\" --test-coverage-include=\"*.mjs\" --test-coverage-lines=99 --test-coverage-branches=97 --test-coverage-functions=97 test/*.test.mjs test/behavior/*.test.mjs",
     "smoke": "node smoke/containment.mjs",
     "smoke:checks": "node smoke/checks.mjs",
     "smoke:skills": "node smoke/skills.mjs",
