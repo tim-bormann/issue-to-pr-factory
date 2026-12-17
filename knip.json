@@ -1,6 +1,6 @@
 {
   "ignore": ["web/**"],
-  "ignoreBinaries": ["bwrap"],
+  "ignoreBinaries": ["bwrap", "icacls"],
   "entry": ["{factory,stats,ready,badge,stops,sync-skills,config}.mjs", "smoke/*.mjs", "test/**/*.mjs", "lib/proxy-bridge.mjs"],
   "project": ["*.mjs", "lib/**/*.mjs", "smoke/*.mjs", "test/**/*.mjs"]
 }
