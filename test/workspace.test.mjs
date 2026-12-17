@@ -2,6 +2,7 @@ import { test, beforeEach, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, existsSync, mkdirSync, rmSync, chmodSync, statSync, readdirSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { run } from '../lib/exec.mjs';
 import { workspace } from '../lib/workspace.mjs';
 import * as ws from '../lib/workspace.mjs';
@@ -236,6 +237,20 @@ describe('worktrees and branches', () => {
     rewrite(join(dir, '.git'), 'gitdir: ./.x\n');
     await assert.rejects(ws.checkGitLink(root, 7), /\.git link .* was changed/);
     await assert.rejects(ws.ensureWorktree(root, 7, 'master'), /\.git link .* was changed/);
+  });
+  // A profile folder whose name is longer than 8 characters is in TEMP in its 8.3 short form (C:\\Users\\LONGNA~1),
+  // while git writes the long form into the .git link: the same folder, two spellings.
+  test('on Windows a root spelled in its 8.3 short form keeps its .git link valid', { skip: WINDOWS ? false : 'only Windows has 8.3 names' }, async (t) => {
+    const long = join(tempDir('factory-short-'), 'a folder with a long name');
+    mkdirSync(long);
+    const short = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${long}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).stdout.trim();
+    if (!short || short.toLowerCase() === long.toLowerCase()) { t.skip('this volume makes no 8.3 names'); return; }
+    const shortRoot = join(short, 'factory');
+    mkdirSync(shortRoot);
+    await ws.ensureClone(shortRoot, origin);
+    await ws.ensureWorktree(shortRoot, 7, 'master');
+    await ws.checkGitLink(shortRoot, 7);
+    await ws.checkGitLink(join(long, 'factory'), 7);
   });
   test('checkCloneConfig accepts a plain clone with worktrees', async () => {
     await ws.ensureWorktree(root, 7, 'master');

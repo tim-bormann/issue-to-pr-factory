@@ -40,7 +40,7 @@ function fakes(o = {}) {
       authenticatedLogin: async () => o.login ?? 'dennis-brutski',
     },
     ws: fakeWorkspace({ listWorktrees: async () => o.worktrees ?? [], removeWorktree: async (n) => { d.removed.push(n); } }),
-    run: async (path) => { const cmd = path.split(/[\\/]/).pop().replace(/\.exe$/i, ''); return { code: (o.failing ?? []).includes(cmd) ? 1 : 0, stdout: o.stdout?.[cmd] ?? '', stderr: 'nope', timedOut: false }; },
+    run: async (cmd) => ({ code: (o.failing ?? []).includes(cmd) ? 1 : 0, stdout: o.stdout?.[cmd] ?? '', stderr: 'nope', timedOut: false }),
   };
   return d;
 }
@@ -207,7 +207,7 @@ test('on Windows preflight passes for a standard account', async () =>
 test('on Windows preflight refuses an administrator, even unelevated', async () =>
   assert.rejects(preflight({ ...fakes({ stdout: { whoami: ADMIN } }).deps, platform: 'win32' }), /runs as an administrator.*docs\/adr\/0013/));
 test('on Windows preflight refuses when the groups cannot be read', async () =>
-  assert.rejects(preflight({ ...fakes({ failing: ['whoami'] }).deps, platform: 'win32' }), /whoami \/groups. failed: nope/));
+  assert.rejects(preflight({ ...fakes({ failing: ['whoami'] }).deps, platform: 'win32' }), /whoami \/groups. failed; is Windows. own whoami first on PATH\?\): nope/));
 test('elsewhere preflight does not ask for the groups', async () =>
   assert.equal(await preflight({ ...fakes({ failing: ['whoami'], stdout: { whoami: ADMIN } }).deps, platform: 'linux' }), undefined));
 test('the sandbox error names the probe and points to the README, not a plan', async () => {
