@@ -38,7 +38,9 @@ export function acquireLock(lockFile, timeoutMs = 120_000) {
       try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
       return;
     } catch (e) {
-      if (e.code !== 'EEXIST' || Date.now() > deadline) throw e;
+      // On Windows a lock file being deleted by its holder cannot be opened for a moment (EPERM): busy, as EEXIST.
+      const busy = e.code === 'EEXIST' || (process.platform === 'win32' && e.code === 'EPERM');
+      if (!busy || Date.now() > deadline) throw e;
       sleep(10);
     }
   }
