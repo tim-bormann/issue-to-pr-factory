@@ -195,7 +195,9 @@ test('targetEnv without env sets only CI', () => {
 });
 test('a target without env, runtimeRead or sandboxRead still runs confined', runs, async () => {
   const dir = tempDir('confine-');
-  const r = await runChecks(dir, { checkTimeoutMin: 1, checks: [probe("process.env.CI === '1' && process.env.PATH", 'ran')] }, 4201);
+  // sh on Linux: without runtimeRead the box holds no node. Windows has no sh, and no box.
+  const check = WINDOWS ? probe("process.env.CI === '1' && process.env.PATH", 'ran') : ['sh', ['-c', 'test "$CI" = 1 && test -n "$PATH" && echo ran']];
+  const r = await runChecks(dir, { checkTimeoutMin: 1, checks: [check] }, 4201);
   assert.deepEqual(r, { ok: true, failed: null, output: '' });
 });
 test('a target without setup, checks or held-out checks runs no steps and succeeds', async () => {

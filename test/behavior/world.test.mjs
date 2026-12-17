@@ -76,11 +76,11 @@ test('the stand-in bwrap runs the command in --chdir with only the --setenv vari
   try {
     const r = await run(bwrap, ['--ro-bind', '/', '/', '--clearenv', '--setenv', 'A', 'x', '--setenv', 'PATH', process.env.PATH,
       // As echo "$A $(pwd) $FACTORY_SENTINEL_SECRET", in node, which every system has.
-      '--chdir', dir, '--', 'node', '-e', "console.log([process.env.A, process.cwd(), process.env.FACTORY_SENTINEL_SECRET ?? ''].join(' '))"]);
+      '--chdir', dir, '--', process.execPath, '-e', "console.log([process.env.A, process.cwd(), process.env.FACTORY_SENTINEL_SECRET ?? ''].join(' '))"]);
     assert.equal(r.stdout, `x ${dir} \n`);
   } finally { delete process.env.FACTORY_SENTINEL_SECRET; }
   assert.equal((await run(bwrap, ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code, 0, 'passes the sandbox probe');
-  assert.equal((await run(bwrap, ['--', 'node', '-e', 'process.exit(3)'])).code, 3, 'keeps the exit code');
+  assert.equal((await run(bwrap, ['--', process.execPath, '-e', 'process.exit(3)'])).code, 3, 'keeps the exit code'); // no PATH here
 });
 
 test('worlds with the same seed build one origin and each get their own copy of it', async () => {
