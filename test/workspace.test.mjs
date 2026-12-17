@@ -252,6 +252,17 @@ describe('worktrees and branches', () => {
     await ws.checkGitLink(shortRoot, 7);
     await ws.checkGitLink(join(long, 'factory'), 7);
   });
+  // Windows denies opening a file that is being replaced for a moment; an ACL deny makes the same answer here.
+  test('on Windows checkCloneConfig reads again while the config is briefly unreadable, and fails when it stays so', { skip: WINDOWS ? false : 'only Windows locks a file being replaced' }, async () => {
+    const file = join(root, 'repo', '.git', 'config');
+    const icacls = (...a) => assert.equal(spawnSync('icacls', [file, ...a], { encoding: 'utf8' }).status, 0);
+    icacls('/deny', '*S-1-1-0:(R)');
+    setTimeout(() => icacls('/remove:d', '*S-1-1-0'), 300);
+    assert.equal(await ws.checkCloneConfig(root, origin), undefined);
+    icacls('/deny', '*S-1-1-0:(R)');
+    try { await assert.rejects(ws.checkCloneConfig(root, origin), /cannot be read: .*Permission denied/s); }
+    finally { icacls('/remove:d', '*S-1-1-0'); }
+  });
   test('checkCloneConfig accepts a plain clone with worktrees', async () => {
     await ws.ensureWorktree(root, 7, 'master');
     await ws.checkCloneConfig(root, origin);
