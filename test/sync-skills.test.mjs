@@ -70,7 +70,8 @@ import { fileURLToPath } from 'node:url';
 import { tempDir } from './fakes/tmp.mjs';
 
 const script = fileURLToPath(new URL('../sync-skills.mjs', import.meta.url));
-const run = (path, home) => spawnSync(process.execPath, [path], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+// USERPROFILE as well: on Windows the home folder is read from it.
+const run = (path, home) => spawnSync(process.execPath, [path], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' });
 
 test('sync-skills from the command line with no superpowers cache exits 1 and says why', () => {
   const r = run(script, tempDir('factory-skills-home-'));

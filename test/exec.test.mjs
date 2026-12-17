@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { run } from '../lib/exec.mjs';
+import { spawn } from 'node:child_process';
+import { chmodSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { run, commandFor, envFor, killGroup } from '../lib/exec.mjs';
+import { tempDir } from './fakes/tmp.mjs';
+import { pathWith } from './fakes/path.mjs';
+import { WINDOWS } from './fakes/platform.mjs';
 
 /** @type {(code: string) => [string, string[]]} */
 const node = (code) => [process.execPath, ['-e', code]];
@@ -84,4 +90,79 @@ test('a multi-byte character split across two chunks arrives whole, also in onLi
   assert.equal(r.stdout, 'é🏭\n');
   assert.equal(r.stderr, 'é🏭\n');
   assert.deepEqual(lines, ['é🏭']);
+});
+
+// How a program starts on Windows (ADR 0013). commandFor, envFor and killGroup take the platform, so this runs anywhere.
+const refusal = (how) => ('refused' in how ? how.refused : `not refused: ${how.file}`);
+const script = (dir, name, text) => { writeFileSync(join(dir, name), text); chmodSync(join(dir, name), 0o755); return join(dir, name); };
+
+test('on Windows a name is looked up in PATH with PATHEXT, folder by folder, and an .exe or .com runs directly', () => {
+  const a = tempDir('bin-a-'), b = tempDir('bin-b-');
+  writeFileSync(join(b, 'tool.exe'), ''); writeFileSync(join(a, 'other.com'), '');
+  const env = { Path: [a, b].join(delimiter), PATHEXT: '.COM;.EXE;.CMD' };
+  assert.deepEqual(commandFor('tool', ['x'], env, undefined, 'win32'), { file: join(b, 'tool.exe'), args: ['x'] });
+  assert.deepEqual(commandFor('other', [], env, undefined, 'win32'), { file: join(a, 'other.com'), args: [] });
+  writeFileSync(join(a, 'tool.exe'), '');
+  assert.deepEqual(commandFor('tool', [], env, undefined, 'win32'), { file: join(a, 'tool.exe'), args: [] }, 'the first folder wins');
+  assert.deepEqual(commandFor('tool', [], { PATH: b }, undefined, 'win32'), { file: join(b, 'tool.exe'), args: [] }, 'PATHEXT has a default');
+});
+
+test('on Windows a script whose first line is a node shebang runs under this node', () => {
+  const a = tempDir('bin-');
+  const fake = script(a, 'fake', '#!/usr/bin/env node\nconsole.log(1);\n');
+  const cli = script(a, 'cli.mjs', '#!/usr/bin/node\r\nconsole.log(1);\r\n');
+  const env = { PATH: a, PATHEXT: '.EXE' };
+  assert.deepEqual(commandFor('fake', ['x'], env, undefined, 'win32'), { file: process.execPath, args: [fake, 'x'] });
+  assert.deepEqual(commandFor('cli.mjs', [], env, undefined, 'win32'), { file: process.execPath, args: [cli] });
+  assert.deepEqual(commandFor(fake, [], {}, undefined, 'win32'), { file: process.execPath, args: [fake] }, 'an absolute path, as given');
+  assert.deepEqual(commandFor('./fake', [], {}, a, 'win32'), { file: process.execPath, args: [fake] }, 'a relative path, from cwd');
+});
+
+test('on Windows a batch file, or a script without a node shebang, is refused with the reason', () => {
+  const a = tempDir('bin-');
+  script(a, 'npm.cmd', '@echo off\n');
+  script(a, 'shell', '#!/bin/sh\necho 1\n');
+  script(a, 'flags', '#!/usr/bin/env -S node --no-warnings\n');
+  const env = { PATH: a, PATHEXT: '.EXE;.CMD' };
+  assert.match(refusal(commandFor('npm', [], env, undefined, 'win32')), /npm\.cmd is a batch file; .*cmd\.exe.*CVE-2024-27980/);
+  assert.match(refusal(commandFor('shell', [], env, undefined, 'win32')), /shell is not a program Windows can start/);
+  assert.match(refusal(commandFor('flags', [], env, undefined, 'win32')), /flags is not a program Windows can start/);
+});
+
+test('a name found nowhere is spawned as given, and elsewhere than Windows every name is', () => {
+  const a = tempDir('bin-');
+  script(a, 'fake', '#!/usr/bin/env node\n');
+  assert.deepEqual(commandFor('missing', ['x'], { PATH: a }, undefined, 'win32'), { file: 'missing', args: ['x'] });
+  assert.deepEqual(commandFor('missing', [], {}, undefined, 'win32'), { file: 'missing', args: [] });
+  assert.deepEqual(commandFor('fake', ['x'], { PATH: a }, a, 'linux'), { file: 'fake', args: ['x'] });
+});
+
+test('on Windows the environment keeps one of each name, the value set last winning; elsewhere it is left alone', () => {
+  const env = { Path: 'old', FOO: '1', PATH: 'new' };
+  assert.deepEqual(envFor(env, 'win32'), { PATH: 'new', FOO: '1' });
+  assert.equal(envFor(env, 'linux'), env);
+});
+
+test('run finds a node script in PATH and runs it, on Windows as elsewhere', async () => {
+  const a = tempDir('bin-');
+  script(a, 'factory-fake-tool', "#!/usr/bin/env node\nconsole.log('ran ' + process.argv[2]);\n");
+  const r = await run('factory-fake-tool', ['x'], { env: { PATH: pathWith(a) } });
+  assert.equal(r.stdout, 'ran x\n', r.stderr);
+});
+
+test('run does not start a batch file: on Windows it would need cmd.exe', async () => {
+  const a = tempDir('bin-');
+  writeFileSync(join(a, 'tool.cmd'), '@echo off\necho ran\n');
+  const r = await run(join(a, 'tool.cmd'), [], { idleMs: 1000 });
+  assert.equal(r.code, 127);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, WINDOWS ? /batch file.*CVE-2024-27980/ : /EACCES/, 'elsewhere it is not executable');
+});
+
+test("killGroup for Windows kills the child's tree, or the child itself when taskkill cannot", async () => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve(code ?? signal)));
+  await new Promise((resolve) => child.on('spawn', resolve));
+  killGroup(child, 'SIGKILL', 'win32');
+  assert.notEqual(await exited, 0);
 });

@@ -6,6 +6,7 @@ import { proxyServer, startProxy, isPrivate } from '../lib/proxy.mjs';
 import { tempDir } from './fakes/tmp.mjs';
 import { run } from '../lib/exec.mjs';
 import { BRIDGE } from '../lib/confine.mjs';
+import { BWRAP_ONLY, WINDOWS } from './fakes/platform.mjs';
 
 // A fake resolver: names map to addresses; an unknown name does not resolve.
 const NAMES = { 'registry.npmjs.org': ['104.16.0.35'], 'local.test': ['127.0.0.1'], 'lan.test': ['93.184.216.34', '10.0.0.5'], 'x.com': ['104.244.42.1'] };
@@ -122,8 +123,10 @@ test('a listed host that does not resolve gets a 502 and is not recorded as refu
   } finally { await proxy.close(); }
 });
 
-const unix = await new Promise((r) => { const s = createServer().once('error', () => r(false)); s.listen(`${tempDir('sock-')}/probe.sock`, () => s.close(() => r(true))); });
-test('startProxy listens on proxy.sock in its folder, and close removes it', { timeout: LIMIT, skip: unix ? false : 'this sandbox forbids Unix sockets' }, async (t) => {
+// The socket is for the bridge inside bwrap; on Windows there is neither (ADR 0013).
+const unix = !WINDOWS && await new Promise((r) => { const s = createServer().once('error', () => r(false)); s.listen(`${tempDir('sock-')}/probe.sock`, () => s.close(() => r(true))); });
+const sockets = { timeout: LIMIT, skip: BWRAP_ONLY || (unix ? false : 'this sandbox forbids Unix sockets') };
+test('startProxy listens on proxy.sock in its folder, and close removes it', sockets, async (t) => {
   const proxy = await startProxy({ dir: tempDir('proxy-'), hosts: [] });
   try {
     assert.ok(existsSync(proxy.socket));
@@ -142,7 +145,21 @@ test('isPrivate knows loopback, private, link-local and the unspecified address'
     assert.equal(isPrivate(a), false, a);
 });
 
-test('the bridge passes 127.0.0.1:<port> on to the proxy socket and exits with its command', { timeout: LIMIT, skip: unix ? false : 'this sandbox forbids Unix sockets' }, async (t) => {
+// On Windows, where node has no Unix sockets, it listens on a free port of 127.0.0.1; setup gets that as its proxy env.
+test("startProxy for Windows listens on 127.0.0.1, its socket is that address, and close stops it", { timeout: LIMIT }, async (t) => {
+  const proxy = await startProxy({ dir: tempDir('proxy-'), hosts: [], platform: 'win32' });
+  const [host, port] = proxy.socket.split(':');
+  try {
+    assert.equal(host, '127.0.0.1');
+    const { reply, s } = await ask(t.signal, Number(port), 'CONNECT x.com:443 HTTP/1.1\r\n\r\n');
+    assert.match(reply, /^HTTP\/1.1 403/);
+    s.destroy();
+    assert.deepEqual(proxy.refused(), [{ host: 'x.com', why: 'unlisted' }]);
+  } finally { await proxy.close(); }
+  assert.equal(proxy.server.listening, false);
+});
+
+test('the bridge passes 127.0.0.1:<port> on to the proxy socket and exits with its command', sockets, async (t) => {
   const proxy = await startProxy({ dir: tempDir('proxy-'), hosts: [] });
   try {
     const free = createServer();

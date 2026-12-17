@@ -12,6 +12,7 @@ import { list } from '../lib/text.mjs';
 import { interpret } from '../lib/agent.mjs';
 import { classify } from '../lib/eligibility.mjs';
 import { fakeWorkspace, fakeView } from './fakes/workspace.mjs';
+import { inRoot } from './fakes/root.mjs';
 
 const OWNER = 'dennis-brutski', T = '2026-11-01T10:00:00Z', T2 = '2026-11-01T11:00:00Z';
 const LABEL = 'agent:needs-human';
@@ -113,7 +114,7 @@ describe('stop labels', () => {
     seen.add(got);
     return got;
   };
-  const dir = '/f/worktrees/issue-1';
+  const dir = inRoot('worktrees', 'issue-1');
 
   // lib/verify.mjs
   test('protected files before setup get their own label', async () => {
@@ -387,7 +388,7 @@ describe('the stage a stop heading names', () => {
     const comments = [c(stop, T)];
     const outcome = outcomeOf({ startedAt: Date.parse(T) - 1, nextAt: null }, comments, OWNER);
     const item = { number: 7, kind: 'issue', title: 'T', body: 'B', labels: [LABEL], comments, headRef: null };
-    const entry = inbox({ candidates: [item], openIssues: [], cfg: { ...config, repo: 'me/web', owner: OWNER, runDir: '/f/runs/web' } }).stopped[0];
+    const entry = inbox({ candidates: [item], openIssues: [], cfg: { ...config, repo: 'me/web', owner: OWNER, runDir: inRoot('runs', 'web') } }).stopped[0];
     assert.equal(outcome.kind === 'stopped' && outcome.stage, 'set-up');
     assert.equal(entry.stage, 'set-up');
   });
@@ -424,7 +425,7 @@ describe('what kind of stop it is, written by lib/comments.mjs and read back her
   const beforeSetup = async (files) => {
     const ws = fakeWorkspace({ headInfo: async () => ({ sha: 'c'.repeat(40) }),
       againstBase: async () => fakeView({ changes: async () => files.map((path) => ({ status: 'M', path })) }) });
-    const { park } = await verifyBranch(ws, { ...config, ...scorePad }, '/f/worktrees/issue-1', { before: 'setup', approvals: [] });
+    const { park } = await verifyBranch(ws, { ...config, ...scorePad }, inRoot('worktrees', 'issue-1'), { before: 'setup', approvals: [] });
     return stopped('implement', park, LABEL);
   };
 

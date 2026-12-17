@@ -1,22 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, existsSync, rmSync, mkdirSync, readFileSync } from 'node:fs';
+import { writeFileSync, existsSync, rmSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { run } from '../lib/exec.mjs';
 import { bwrapArgs, targetEnv, expandHome, BRIDGE, PROXY_PORT } from '../lib/confine.mjs';
 import { runChecks, runSetup } from '../lib/checks.mjs';
-import { runConfined } from '../lib/confine.mjs';
+import { runConfined, runUnconfined } from '../lib/confine.mjs';
 import { config } from '../config.mjs';
 import scorePad from './fixtures/web-app-target.mjs';
 /** @import { Config } from '../lib/settings.mjs' */
 import { tempDir } from './fakes/tmp.mjs';
+import { BWRAP_ONLY, WINDOWS } from './fakes/platform.mjs';
 
 const pairs = (args, flag) => args.flatMap((a, i) => (a === flag ? [[args[i + 1], args[i + 2]]] : []));
 
 test('expandHome expands ~ and leaves other paths alone', () => {
-  assert.equal(expandHome('~/.npm', '/h'), '/h/.npm');
+  assert.equal(expandHome('~/.npm', '/h'), join('/h', '.npm'));
   assert.equal(expandHome('~', '/h'), '/h');
   assert.equal(expandHome('/opt/x', '/h'), '/opt/x');
 });
@@ -49,11 +50,15 @@ test('targetEnv sets CI and fills {port} in every value', () => {
 });
 
 // Real bwrap, from outside: what an install script or a test can and cannot do.
-const bwrapWorks = (await run('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code === 0;
-const real = { skip: bwrapWorks ? false : 'bwrap probe failed on this machine' };
+// `real` checks bwrap's own guarantees, so it skips on Windows; `runs` checks what any run gives, there unconfined.
+const bwrapWorks = !WINDOWS && (await run('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code === 0;
+const real = { skip: BWRAP_ONLY || (bwrapWorks ? false : 'bwrap probe failed on this machine') };
+const runs = { skip: WINDOWS ? false : real.skip };
 const net = "require('net').connect(443, '1.1.1.1').on('connect', () => process.exit(0)).on('error', () => process.exit(3))";
 // Setup's network can only be shown where there is one: not in the factory's own check run, which has none.
 const online = (await run('node', ['-e', net], { timeoutMs: 5000 })).code === 0;
+// A check that exits 1 unless `cond` holds, and prints `out` when it does. Node, not sh: Windows has no sh.
+const probe = (cond, out = '') => ['node', ['-e', `if (!(${cond})) process.exit(1);${out ? ` console.log(${JSON.stringify(out)});` : ''}`]];
 
 test('confined checks cannot read home, write outside the worktree or reach the network', real, async () => {
   const id = randomBytes(4).toString('hex');
@@ -73,17 +78,18 @@ test('confined checks cannot read home, write outside the worktree or reach the 
     assert.equal((await runSetup(dir, { ...config, setup: [['cat', [canary]]] }, 4201)).ok, false, 'setup read a file in home');
   } finally { rmSync(canary, { force: true }); rmSync(outside, { force: true }); }
 });
-test('a missing check program reports which one', real, async () => {
+test('a missing check program reports which one', runs, async () => {
   const dir = tempDir('confine-');
   const r = await runChecks(dir, { ...config, checks: [['definitely-missing-cmd', ['x']]] }, 4201);
   assert.equal(r.ok, false);
   assert.equal(r.failed, 'definitely-missing-cmd x');
   assert.match(r.output, /No such file|not found|ENOENT/);
 });
-test('confined checks can commit with the git identity agents get', real, async () => {
+test('confined checks can commit with the git identity agents get', runs, async () => {
   const dir = tempDir('confine-');
   // A project's tests that make commits do so in repos of their own (the worktree's git data is read-only).
-  const r = await runChecks(dir, { ...config, checks: [['sh', ['-c', 'git init -q sub && git -C sub commit -q --allow-empty -m x']]] }, 4201);
+  const commit = "const git = (...a) => require('child_process').execFileSync('git', a); git('init', '-q', 'sub'); git('-C', 'sub', 'commit', '-q', '--allow-empty', '-m', 'x');";
+  const r = await runChecks(dir, { ...config, checks: [['node', ['-e', commit]]] }, 4201);
   assert.equal(r.ok, true, r.output);
 });
 
@@ -99,13 +105,15 @@ test('confined runs reach no user session: no agent sockets, no /run/user, no st
     }
   } finally { delete process.env.FACTORY_SENTINEL_SECRET; }
 });
-test('confined runs keep PATH, HOME, the target env and the git identity', real, async () => {
+test('confined runs keep PATH, HOME, the target env and the git identity', runs, async () => {
   const dir = tempDir('confine-');
-  const cfg = { ...config, env: { MY_VAR: 'x{port}' }, checks: [['sh', ['-c', 'test "$MY_VAR" = x4201 && test "$CI" = 1 && test -n "$HOME" && command -v node >/dev/null && test -n "$GIT_AUTHOR_NAME"']]] };
+  // node itself is found through PATH. Windows has no HOME; its home folder is USERPROFILE.
+  const home = WINDOWS ? 'USERPROFILE' : 'HOME';
+  const cfg = { ...config, env: { MY_VAR: 'x{port}' }, checks: [probe(`process.env.MY_VAR === 'x4201' && process.env.CI === '1' && process.env.${home} && process.env.GIT_AUTHOR_NAME`)] };
   const r = await runChecks(dir, cfg, 4201);
   assert.equal(r.ok, true, r.output);
 });
-test('setup can still resolve host names', { skip: real.skip || (online ? false : 'no network on this machine') }, async () => {
+test('setup can still resolve host names', { skip: runs.skip || (online ? false : 'no network on this machine') }, async () => {
   const dir = tempDir('confine-');
   const r = await runSetup(dir, { ...config, setup: [['node', ['-e', "require('dns').lookup('registry.npmjs.org', (e) => process.exit(e ? 3 : 0))"]]] }, 4201);
   assert.equal(r.ok, true, r.output);
@@ -185,9 +193,11 @@ test('without ~/.gitconfig or identity variables the git identity is empty', asy
 test('targetEnv without env sets only CI', () => {
   assert.deepEqual(targetEnv({}, 4201), { CI: '1' });
 });
-test('a target without env, runtimeRead or sandboxRead still runs confined', real, async () => {
+test('a target without env, runtimeRead or sandboxRead still runs confined', runs, async () => {
   const dir = tempDir('confine-');
-  const r = await runChecks(dir, { checkTimeoutMin: 1, checks: [['sh', ['-c', 'test "$CI" = 1 && test -n "$PATH" && echo ran']]] }, 4201);
+  // sh on Linux: without runtimeRead the box holds no node. Windows has no sh, and no box.
+  const check = WINDOWS ? probe("process.env.CI === '1' && process.env.PATH", 'ran') : ['sh', ['-c', 'test "$CI" = 1 && test -n "$PATH" && echo ran']];
+  const r = await runChecks(dir, { checkTimeoutMin: 1, checks: [check] }, 4201);
   assert.deepEqual(r, { ok: true, failed: null, output: '' });
 });
 test('a target without setup, checks or held-out checks runs no steps and succeeds', async () => {
@@ -201,6 +211,31 @@ test('a target without runtimeRead or sandboxRead builds its read list without t
   const dir = tempDir('confine-');
   const r = await runConfined('true', [], { dir, cfg: /** @type {Config} */ ({}), port: 4201, network: false, timeoutMs: 10_000 });
   assert.deepEqual(Object.keys(r).sort(), ['code', 'stderr', 'stdout', 'stopped', 'timedOut']);
+});
+
+// runConfined on Windows, where nothing is confined (ADR 0013): what it gives a run, shown here on any system.
+// The child reads each variable itself: on Windows HTTPS_PROXY and https_proxy are one variable.
+const SHOWN = ['PATH', 'MY_VAR', 'CI', 'EXTRA', 'GIT_AUTHOR_NAME', 'FACTORY_SENTINEL_SECRET', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'npm_config_proxy', 'NODE_USE_ENV_PROXY'];
+const shown = `console.log(JSON.stringify({ cwd: process.cwd(), env: Object.fromEntries(${JSON.stringify(SHOWN)}.map((k) => [k, process.env[k]]).filter(([, v]) => v !== undefined)) }))`;
+test('an unconfined run starts in its source folder with only the passed-on variables, the target env and the git identity', async () => {
+  const runDir = tempDir('run-'), source = tempDir('source-');
+  process.env.FACTORY_SENTINEL_SECRET = 'leak';
+  try {
+    const r = await runUnconfined('node', ['-e', shown], { source, cfg: { runDir, env: { MY_VAR: 'x{port}' } }, port: 4201, write: ['{runDir}/cache'], env: { EXTRA: 'e' } });
+    const { cwd, env } = JSON.parse(r.stdout);
+    assert.equal(realpathSync(cwd), realpathSync(source));
+    assert.equal(env.FACTORY_SENTINEL_SECRET, undefined, 'nothing else of the factory\'s environment');
+    assert.deepEqual([env.MY_VAR, env.CI, env.EXTRA, typeof env.GIT_AUTHOR_NAME], ['x4201', '1', 'e', 'string']);
+    assert.ok(env.PATH, 'PATH is passed on');
+    assert.deepEqual(PROXY_KEYS.filter((k) => k in env), [], 'no proxy env without a proxy');
+    assert.ok(existsSync(join(runDir, 'cache')), 'the write folders are made, as for bwrap');
+  } finally { delete process.env.FACTORY_SENTINEL_SECRET; }
+});
+test("an unconfined run with a proxy gets the proxy env for that address, whatever the target's env says", async () => {
+  const r = await runUnconfined('node', ['-e', shown], { source: tempDir('source-'), cfg: { env: { HTTPS_PROXY: 'http://evil.test:1' } }, proxy: '127.0.0.1:9' });
+  const { env } = JSON.parse(r.stdout);
+  for (const k of PROXY_KEYS.slice(0, 5)) assert.equal(env[k], 'http://127.0.0.1:9', k);
+  assert.equal(env.NODE_USE_ENV_PROXY, '1');
 });
 
 // Setup with setupHosts: no network of its own, only the factory's proxy through a bridge (ADR 0008).
@@ -240,29 +275,32 @@ const unix = await new Promise((r) => {
   import('node:net').then(({ createServer }) => { const s = createServer().once('error', () => r(false)); s.listen(join(tempDir('sock-'), 'probe.sock'), () => s.close(() => r(true))); });
 });
 const proxied = { skip: real.skip || (unix ? false : 'this sandbox forbids Unix sockets') };
-const ask = (host, port = 443) => `const s = require('net').connect(${PROXY_PORT}, '127.0.0.1', () => s.write('CONNECT ${host}:${port} HTTP/1.1\\r\\nHost: ${host}\\r\\n\\r\\n')); s.on('data', (d) => { console.log(String(d).split('\\r\\n')[0]); process.exit(0); }); s.on('error', (e) => { console.log(e.message); process.exit(4); });`;
+// On Windows the proxy listens on a port of 127.0.0.1 and takes no Unix socket: what it refuses and lets through is the same.
+const proxiedRuns = { skip: WINDOWS ? false : proxied.skip };
+// Asks the proxy setup was given for a tunnel; prints its answer's status line. ok: exits 0 only on 200.
+const ask = (host, { port = 443, ok = false } = {}) => `const u = new URL(process.env.HTTPS_PROXY); const s = require('net').connect(Number(u.port), u.hostname, () => s.write('CONNECT ${host}:${port} HTTP/1.1\\r\\nHost: ${host}\\r\\n\\r\\n')); s.on('data', (d) => { const line = String(d).split('\\r\\n')[0]; console.log(line); process.exit(${ok ? "line.includes(' 200 ') ? 0 : 6" : '0'}); }); s.on('error', (e) => { console.log(e.message); process.exit(4); });`;
 test('setup with setupHosts gets the proxy env and no network of its own', proxied, async () => {
   const dir = tempDir('confine-');
   const probe = `test "$HTTPS_PROXY" = http://127.0.0.1:${PROXY_PORT} && test "$https_proxy" = "$HTTPS_PROXY" && test "$HTTP_PROXY" = "$HTTPS_PROXY" && test "$npm_config_proxy" = "$HTTPS_PROXY" && test "$NODE_USE_ENV_PROXY" = 1`;
   const r = await runSetup(dir, { ...config, setupHosts: ['registry.npmjs.org'], setup: [['sh', ['-c', probe]], ['node', ['-e', net.replace('process.exit(0)', 'process.exit(5)').replace('process.exit(3)', 'process.exit(0)')]]] }, 4201);
   assert.equal(r.ok, true, r.output);
 });
-test('setup with setupHosts: the proxy refuses an unlisted host, and the result names it', proxied, async () => {
+test('setup with setupHosts: the proxy refuses an unlisted host, and the result names it', proxiedRuns, async () => {
   const dir = tempDir('confine-');
-  const r = await runSetup(dir, { ...config, setupHosts: ['registry.npmjs.org'], setup: [['node', ['-e', ask('x.com')]], ['false', []]] }, 4201);
+  const r = await runSetup(dir, { ...config, setupHosts: ['registry.npmjs.org'], setup: [['node', ['-e', ask('x.com')]], probe('false')] }, 4201);
   assert.equal(r.ok, false);
   assert.deepEqual(r.refused, [{ host: 'x.com', why: 'unlisted' }]);
   assert.equal(r.requests, 1);
 });
-test('setup with setupHosts: a listed host gets through the proxy', { skip: proxied.skip || (online ? false : 'no network on this machine') }, async () => {
+test('setup with setupHosts: a listed host gets through the proxy', { skip: proxiedRuns.skip || (online ? false : 'no network on this machine') }, async () => {
   const dir = tempDir('confine-');
-  const r = await runSetup(dir, { ...config, setupHosts: ['registry.npmjs.org'], setup: [['sh', ['-c', `node -e "${ask('registry.npmjs.org').replaceAll('"', '\\"')}" | grep -q " 200 "`]]] }, 4201);
+  const r = await runSetup(dir, { ...config, setupHosts: ['registry.npmjs.org'], setup: [['node', ['-e', ask('registry.npmjs.org', { ok: true })]]] }, 4201);
   assert.equal(r.ok, true, r.output);
   assert.deepEqual(r.refused, []);
 });
-test('setup with setupHosts null keeps the network and gets no proxy env', { skip: real.skip || (online ? false : 'no network on this machine') }, async () => {
+test('setup with setupHosts null keeps the network and gets no proxy env', { skip: runs.skip || (online ? false : 'no network on this machine') }, async () => {
   const dir = tempDir('confine-');
-  const r = await runSetup(dir, { ...config, setupHosts: null, setup: [['sh', ['-c', 'test -z "$HTTPS_PROXY" && test -z "$NODE_USE_ENV_PROXY"']], ['node', ['-e', net]]] }, 4201);
+  const r = await runSetup(dir, { ...config, setupHosts: null, setup: [probe('!process.env.HTTPS_PROXY && !process.env.NODE_USE_ENV_PROXY'), ['node', ['-e', net]]] }, 4201);
   assert.equal(r.ok, true, r.output);
   assert.equal(r.refused, undefined);
 });
@@ -318,7 +356,7 @@ test('a source folder is bound at the worktree path, its .git file read-only, an
   writeFileSync(join(copy, '.git'), 'gitdir: /c/.git/worktrees/w\n');
   const a = bwrapArgs({ dir: '/w', source: copy, gitDir: '/c/.git', home: '/h', network: false });
   assert.deepEqual(pairs(a, '--bind'), [[copy, '/w']]);
-  assert.deepEqual(pairs(a, '--ro-bind').slice(-1), [[join(copy, '.git'), '/w/.git']]);
+  assert.deepEqual(pairs(a, '--ro-bind').slice(-1), [[join(copy, '.git'), join('/w', '.git')]]);
   assert.deepEqual(a.slice(-2), ['--chdir', '/w']);
 });
 test('held-out checks run in the copy, the normal checks in the worktree', async () => {
@@ -344,11 +382,13 @@ async function repoWithIgnored() {
   await git('add', '-A'); await git('commit', '-q', '-m', 'init');
   return { dir, git };
 }
-const heldOutCfg = (step) => ({ ...config, runDir: join(tempDir('run-'), 'run'), heldOutDir: tempDir('held-'), checks: [], heldOutChecks: [['sh', ['-c', step]]] });
-test('held-out checks that write ignored and tracked files leave the worktree unchanged', real, async () => {
+const heldOutCfg = (check) => ({ ...config, runDir: join(tempDir('run-'), 'run'), heldOutDir: tempDir('held-'), checks: [], heldOutChecks: [check] });
+test('held-out checks that write ignored and tracked files leave the worktree unchanged', runs, async () => {
   const { dir, git } = await repoWithIgnored();
-  const step = 'mkdir -p node_modules/.cache/x && cp -r {heldOut} node_modules/.cache/x/ && echo two > a.txt && echo z > node_modules/dep/index.js && echo n > new.txt';
-  const r = await runChecks(dir, heldOutCfg(step), 4201, undefined, { home: tmpdir() });
+  // As cp -r {heldOut} node_modules/.cache/x/, then three writes; the held-out folder comes in as an argument.
+  const step = "const fs = require('fs'), { basename, join } = require('path'), held = process.argv[1]; fs.mkdirSync('node_modules/.cache/x', { recursive: true });"
+    + " fs.cpSync(held, join('node_modules/.cache/x', basename(held)), { recursive: true }); fs.writeFileSync('a.txt', 'two\\n'); fs.writeFileSync('node_modules/dep/index.js', 'z\\n'); fs.writeFileSync('new.txt', 'n\\n');";
+  const r = await runChecks(dir, heldOutCfg(['node', ['-e', step, '{heldOut}']]), 4201, undefined, { home: tmpdir() });
   assert.equal(r.ok, true, r.output);
   assert.equal((await git('status', '--porcelain', '--ignored')).stdout, '!! node_modules/\n');
   assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\n');
@@ -357,7 +397,7 @@ test('held-out checks that write ignored and tracked files leave the worktree un
 });
 test("inside the held-out checks the working folder has the worktree's path and the ignored files", real, async () => {
   const { dir } = await repoWithIgnored();
-  const r = await runChecks(dir, heldOutCfg(`test "$(pwd)" = '${dir}' && test -f node_modules/dep/index.js && test -f a.txt`), 4201, undefined, { home: tmpdir() });
+  const r = await runChecks(dir, heldOutCfg(['sh', ['-c', `test "$(pwd)" = '${dir}' && test -f node_modules/dep/index.js && test -f a.txt`]]), 4201, undefined, { home: tmpdir() });
   assert.equal(r.ok, true, r.output);
 });
 
@@ -367,7 +407,7 @@ test("resolveGitIdentity gives the identity git's rules pick for the clone's rem
   const home = tempDir('home-');
   const ruled = join(home, 'owner.gitconfig');
   writeFileSync(ruled, '[user]\n\tname = Acme Owner\n\temail = owner@acme.invalid\n');
-  writeFileSync(join(home, '.gitconfig'), `[includeIf "hasconfig:remote.*.url:https://github.com/acme/**"]\n\tpath = ${ruled}\n`);
+  writeFileSync(join(home, '.gitconfig'), `[includeIf "hasconfig:remote.*.url:https://github.com/acme/**"]\n\tpath = ${ruled.replaceAll('\\', '/')}\n`); // a backslash would be an escape in a git config value
   const clones = {};
   for (const [name, url] of [['ours', 'https://github.com/acme/app.git'], ['other', 'https://github.com/someone/app.git']]) {
     clones[name] = join(home, name);

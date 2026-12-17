@@ -12,6 +12,7 @@ import { runItem } from '../lib/stages.mjs';
 import { tempDir } from './fakes/tmp.mjs';
 import { reportMerged, clearClosedStops, useOwnerAccount, gitIdentity } from '../lib/loop.mjs';
 import { autoMergedOnPull, pullRequest } from '../lib/comments.mjs';
+import { FAKE_ROOT } from './fakes/root.mjs';
 
 const T = '2026-11-01T10:00:00Z', T2 = '2026-11-01T11:00:00Z';
 const issue = (number, o = {}) => ({
@@ -27,7 +28,7 @@ const pr = (number, issueNumber) => issue(number, {
 function fakes(o = {}) {
   const d = { started: [], comments: [], labelsAdded: [], labelsRemoved: [], removed: [], logs: [] };
   d.deps = {
-    cfg: config, root: '/f', log: (m) => d.logs.push(m),
+    cfg: config, root: FAKE_ROOT, log: (m) => d.logs.push(m),
     runItem: async (item, stage, port) => { d.started.push({ n: item.number, stage, port }); await (o.hold ?? Promise.resolve()); return { outcome: 'done' }; },
     gh: {
       listCandidates: async () => { if (o.listFails) throw new Error('GitHub is down'); return o.candidates ?? []; },
@@ -39,7 +40,7 @@ function fakes(o = {}) {
       authenticatedLogin: async () => o.login ?? 'dennis-brutski',
     },
     ws: fakeWorkspace({ listWorktrees: async () => o.worktrees ?? [], removeWorktree: async (n) => { d.removed.push(n); } }),
-    run: async (cmd) => ({ code: (o.failing ?? []).includes(cmd) ? 1 : 0, stdout: '', stderr: 'nope', timedOut: false }),
+    run: async (cmd) => ({ code: (o.failing ?? []).includes(cmd) ? 1 : 0, stdout: o.stdout?.[cmd] ?? '', stderr: 'nope', timedOut: false }),
   };
   return d;
 }
@@ -192,9 +193,25 @@ test('a lock file without a pid is stale', () => {
 test('preflight passes when everything is in place', async () =>
   assert.equal(await preflight(fakes().deps), undefined));
 test('preflight fails closed when the sandbox probe fails', async () =>
-  assert.rejects(preflight(fakes({ failing: ['bwrap'] }).deps), /sandbox/i));
+  assert.rejects(preflight({ ...fakes({ failing: ['bwrap'] }).deps, platform: 'linux' }), /sandbox/i));
+// On Windows there is no bwrap: the factory's own account is the boundary (ADR 0013).
+test('on Windows preflight does not ask for bwrap', async () => {
+  const d = fakes({ failing: ['bwrap'] });
+  assert.equal(await preflight({ ...d.deps, platform: 'win32' }), undefined);
+});
+// whoami /groups /fo csv /nh, one line per group: name, type, SID, attributes. The SIDs are the same in every language.
+const STANDARD = '"Everyone","Well-known group","S-1-1-0","Mandatory group"\r\n"BUILTIN\\Users","Alias","S-1-5-32-545","Mandatory group"\r\n';
+const ADMIN = STANDARD + '"BUILTIN\\Administrators","Alias","S-1-5-32-544","Group used for deny only"\r\n';
+test('on Windows preflight passes for a standard account', async () =>
+  assert.equal(await preflight({ ...fakes({ stdout: { whoami: STANDARD } }).deps, platform: 'win32' }), undefined));
+test('on Windows preflight refuses an administrator, even unelevated', async () =>
+  assert.rejects(preflight({ ...fakes({ stdout: { whoami: ADMIN } }).deps, platform: 'win32' }), /runs as an administrator.*docs\/adr\/0013/));
+test('on Windows preflight refuses when the groups cannot be read', async () =>
+  assert.rejects(preflight({ ...fakes({ failing: ['whoami'] }).deps, platform: 'win32' }), /whoami \/groups. failed; is Windows. own whoami first on PATH\?\): nope/));
+test('elsewhere preflight does not ask for the groups', async () =>
+  assert.equal(await preflight({ ...fakes({ failing: ['whoami'], stdout: { whoami: ADMIN } }).deps, platform: 'linux' }), undefined));
 test('the sandbox error names the probe and points to the README, not a plan', async () => {
-  const e = await preflight(fakes({ failing: ['bwrap'] }).deps).catch((x) => x);
+  const e = await preflight({ ...fakes({ failing: ['bwrap'] }).deps, platform: 'linux' }).catch((x) => x);
   assert.match(e.message, /bwrap --ro-bind \/ \/ --dev \/dev --unshare-net true/);
   assert.match(e.message, /Getting started.*README/);
   assert.doesNotMatch(e.message, /plan/i);
@@ -482,7 +499,7 @@ describe('pull request tags', () => {
   async function logsOf(item, outcome = { outcome: 'done' }) {
     const logs = [];
     const deps = {
-      cfg: { ...config, ...scorePad }, root: '/f', log: (m) => logs.push(m),
+      cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: (m) => logs.push(m),
       runItem: async () => outcome,
       gh: { listCandidates: async () => [item], listPullRequests: async () => [], openIssueNumbers: async () => [], addLabel: async () => {}, removeLabel: async () => {}, comment: async () => {} },
       ws: fakeWorkspace({}),
@@ -501,7 +518,7 @@ describe('pull request tags', () => {
   async function sessionLogsOf(item) {
     const logs = [];
     const deps = {
-      cfg: { ...config, ...scorePad }, root: '/f', log: (m) => logs.push(m),
+      cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: (m) => logs.push(m),
       gh: fakeGh({ addLabel: async () => {}, removeLabel: async () => {}, comment: async () => {} }),
       ws: fakeWorkspace({}),
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
@@ -528,7 +545,7 @@ describe('pull request tags', () => {
   function tickDeps(item, o = {}) {
     const logs = [];
     const deps = {
-      cfg: { ...config, ...scorePad }, root: '/f', log: (m) => logs.push(m),
+      cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: (m) => logs.push(m),
       runItem: async () => ({ outcome: 'done' }),
       gh: { listCandidates: async () => [item], listPullRequests: async () => [], openIssueNumbers: async () => [], addLabel: async () => {},
         /** @type {(c: unknown, n: number, l: string) => Promise<void>} */ removeLabel: async () => {}, comment: async () => {} },

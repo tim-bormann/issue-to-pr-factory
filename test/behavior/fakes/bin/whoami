@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// The fake world's account is a standard one: on Windows the factory's preflight asks for its groups
+// (whoami /groups /fo csv /nh) and refuses an administrator. The SIDs are those of Windows itself.
+process.stdout.write('"Everyone","Well-known group","S-1-1-0","Mandatory group"\r\n"BUILTIN\\Users","Alias","S-1-5-32-545","Mandatory group"\r\n');

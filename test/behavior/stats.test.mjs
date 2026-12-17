@@ -8,6 +8,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { run } from '../../lib/exec.mjs';
 import { world, FAKES_BIN } from './world.mjs';
 import { autoMerged } from '../../lib/comments.mjs';
+import { pathWith } from '../fakes/path.mjs';
 
 const STATS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'stats.mjs');
 const OWNER = 'dennis-brutski', REPO = `${OWNER}/demo`;
@@ -43,7 +44,7 @@ function seed(w) {
 const plain = (r) => ({ ...r, stdout: stripVTControlCharacters(r.stdout) });
 const stats = async (w, file, args = []) => {
   const { NODE_TEST_CONTEXT, ...env } = process.env;
-  return plain(await run(process.execPath, [STATS, w.settingsFile, ...args], { env: { ...env, PATH: `${FAKES_BIN}:${env.PATH}`, FAKE_GH_STATE: file }, timeoutMs: 20000 }));
+  return plain(await run(process.execPath, [STATS, w.settingsFile, ...args], { env: { ...env, PATH: pathWith(FAKES_BIN), FAKE_GH_STATE: file }, timeoutMs: 20000 }));
 };
 
 test('stats prints pull request counts and stops by reason, and changes nothing', async () => {
@@ -105,7 +106,7 @@ describe('automerge', () => {
       );
       writeFileSync(file, JSON.stringify(s));
       const { NODE_TEST_CONTEXT, ...env } = process.env;
-      const r = plain(await run(process.execPath, [STATS, w.settingsFile], { env: { ...env, PATH: `${FAKES_BIN}:${env.PATH}`, FAKE_GH_STATE: file }, timeoutMs: 20000 }));
+      const r = plain(await run(process.execPath, [STATS, w.settingsFile], { env: { ...env, PATH: pathWith(FAKES_BIN), FAKE_GH_STATE: file }, timeoutMs: 20000 }));
       assert.equal(r.code, 0, r.stderr + r.stdout);
       assert.match(r.stdout, /^ {16}auto-merged 2 · reverted 1$/m);
     } finally { w.close(); }
@@ -118,7 +119,7 @@ describe('session usage', () => {
 
   const stats = async (w, args = []) => {
     const { NODE_TEST_CONTEXT, ...env } = process.env;
-    return plain(await run(process.execPath, [STATS, w.settingsFile, ...args], { env: { ...env, PATH: `${FAKES_BIN}:${env.PATH}`, FAKE_GH_STATE: join(w.dir, 'gh.json') }, timeoutMs: 20000 }));
+    return plain(await run(process.execPath, [STATS, w.settingsFile, ...args], { env: { ...env, PATH: pathWith(FAKES_BIN), FAKE_GH_STATE: join(w.dir, 'gh.json') }, timeoutMs: 20000 }));
   };
 
   test('stats says when there are no session logs yet', async () => {

@@ -5,10 +5,11 @@ import { config } from './fixtures/config.mjs';
 import { inbox } from '../lib/inbox.mjs';
 import { stopped, didNotStart, reasons, approveSetup, rework, gateQuestions, explore } from '../lib/comments.mjs';
 import { list, fence } from '../lib/text.mjs';
+import { inRoot } from './fakes/root.mjs';
 
 const OWNER = config.owner;
 const NEEDS = config.states.needsHuman;
-const cfg = { ...config, target: 'web', repo: 'me/web', runDir: '/f/runs/web' };
+const cfg = { ...config, target: 'web', repo: 'me/web', runDir: inRoot('runs', 'web') };
 const at = (h) => `2026-11-01T${String(h).padStart(2, '0')}:00:00Z`;
 const says = (body, h, author = OWNER) => ({ author, body, at: at(h) });
 const item = (number, comments = [], o = {}) => ({ number, kind: 'issue', title: `Item ${number}`, body: `Body ${number}`,

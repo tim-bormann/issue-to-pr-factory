@@ -9,6 +9,8 @@ import { runChecks, runSetup } from '../lib/checks.mjs';
 import { loadSettings } from '../lib/settings.mjs';
 import { config } from '../config.mjs';
 import { tempDir } from './fakes/tmp.mjs';
+import { pathWith } from './fakes/path.mjs';
+import { BWRAP_ONLY, WINDOWS } from './fakes/platform.mjs';
 
 const URL_A = 'https://github.com/org/lib-a';
 const URL_B = 'https://github.com/org/lib-b';
@@ -35,33 +37,35 @@ test('a token source needs an https URL and setupTokenFile', () => {
   assert.match(String(privateSourcesRefusal([{ url: 'https://github.com', via: 'token' }], { setupTokenFile: '~/t' })), /needs an https URL/);
 });
 
+// The mirror paths as this system writes them; git takes file://<path> with either slash on Windows.
+const LIB_A = join('/r', 'sources', 'lib-a.git'), LIB_B = join('/r', 'sources', 'lib-b.git');
 test("a source's mirror is named after its URL's last part, in the run folder's sources", () => {
-  assert.equal(mirrorOf('/r', URL_A), '/r/sources/lib-a.git');
-  assert.equal(mirrorOf('/r', `${URL_A}.git/`), '/r/sources/lib-a.git');
-  assert.equal(mirrorOf('/r', 'git@github.com:org/lib-b.git'), '/r/sources/lib-b.git');
+  assert.equal(mirrorOf('/r', URL_A), LIB_A);
+  assert.equal(mirrorOf('/r', `${URL_A}.git/`), LIB_A);
+  assert.equal(mirrorOf('/r', 'git@github.com:org/lib-b.git'), LIB_B);
 });
 
 test('setup reads each mirror and git rewrites both URL forms to it, after the GIT_CONFIG_* the target sets', () => {
   assert.deepEqual(sourceAccess({ runDir: '/r' }, {}), { read: [], env: {} });
   const cfg = { runDir: '/r', privateSources: [{ url: `${URL_A}.git`, via: mirror }] };
   assert.deepEqual(sourceAccess(cfg, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'x.y', GIT_CONFIG_VALUE_0: 'z' }), {
-    read: ['/r/sources/lib-a.git'],
+    read: [LIB_A],
     env: {
-      GIT_CONFIG_KEY_1: 'url.file:///r/sources/lib-a.git.insteadOf', GIT_CONFIG_VALUE_1: URL_A,
-      GIT_CONFIG_KEY_2: 'url.file:///r/sources/lib-a.git.insteadOf', GIT_CONFIG_VALUE_2: `${URL_A}.git`,
+      GIT_CONFIG_KEY_1: `url.file://${LIB_A}.insteadOf`, GIT_CONFIG_VALUE_1: URL_A,
+      GIT_CONFIG_KEY_2: `url.file://${LIB_A}.insteadOf`, GIT_CONFIG_VALUE_2: `${URL_A}.git`,
       GIT_CONFIG_COUNT: '3',
     },
   });
-  assert.equal(sourceAccess(cfg, {}).env.GIT_CONFIG_KEY_0, 'url.file:///r/sources/lib-a.git.insteadOf');
+  assert.equal(sourceAccess(cfg, {}).env.GIT_CONFIG_KEY_0, `url.file://${LIB_A}.insteadOf`);
 });
 
 test('a token source gives setup the token, and a helper for its URLs only, beside the mirrors', () => {
   const cfg = { runDir: '/r', privateSources: [{ url: URL_A, via: mirror }, { url: URL_B, via: token }] };
   const { read, env } = sourceAccess(cfg, {}, 't0k');
-  assert.deepEqual(read, ['/r/sources/lib-a.git']);
+  assert.deepEqual(read, [LIB_A]);
   const pairs = Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, i) => [env[`GIT_CONFIG_KEY_${i}`], env[`GIT_CONFIG_VALUE_${i}`]]);
   assert.deepEqual(pairs, [
-    ['url.file:///r/sources/lib-a.git.insteadOf', URL_A], ['url.file:///r/sources/lib-a.git.insteadOf', `${URL_A}.git`],
+    [`url.file://${LIB_A}.insteadOf`, URL_A], [`url.file://${LIB_A}.insteadOf`, `${URL_A}.git`],
     ['credential.https://github.com.useHttpPath', 'true'],
     [`credential.${URL_B}.helper`, ''], [`credential.${URL_B}.helper`, HELPER],
     [`credential.${URL_B}.git.helper`, ''], [`credential.${URL_B}.git.helper`, HELPER],
@@ -153,7 +157,7 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
 `, { mode: 0o755 });
   writeFileSync(join(bin, 'token'), 't0k\n');
   const saved = process.env.PATH;
-  process.env.PATH = `${bin}:${saved}`;
+  process.env.PATH = pathWith(bin, saved);
   try {
     const cfg = { ...config, setupTokenFile: join(bin, 'token'), privateSources: [{ url: URL_B, via: token }] };
     await runAgent({ cwd: bin, prompt: 'p', schema: { type: 'object' }, cfg, port: 4201 });
@@ -163,8 +167,10 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
   } finally { process.env.PATH = saved; }
 });
 
-const bwrapWorks = (await run('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code === 0;
-const real = { skip: bwrapWorks ? false : 'bwrap probe failed on this machine' };
+// Both tests check what bwrap hides from setup: /tmp, and the home folder with its git config and credential helpers.
+// On Windows setup runs unconfined, with what the factory's own account has (ADR 0013).
+const bwrapWorks = !WINDOWS && (await run('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code === 0;
+const real = { skip: BWRAP_ONLY || (bwrapWorks ? false : 'bwrap probe failed on this machine') };
 
 // A repository only the factory can read: under /tmp, which setup sees empty.
 async function privateRepo() {

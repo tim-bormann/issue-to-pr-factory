@@ -121,6 +121,11 @@ const interrupt = () => {
 };
 process.on('SIGINT', interrupt);
 process.on('SIGTERM', () => process.emit('SIGINT'));
+// Windows has no signals to send: a process without a console of its own gets no Ctrl-C, and kill('SIGINT')
+// ends it at once. A parent that started the factory with an IPC channel (the behaviour tests) sends 'SIGINT'
+// instead. Unreferenced: the channel alone does not keep the factory running.
+process.on('message', (m) => { if (m === 'SIGINT') process.emit('SIGINT'); });
+process.channel?.unref();
 
 try {
   // Copies a killed run left during its held-out checks. The lock is held, so none of them is in use (ADR 0009).

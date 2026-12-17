@@ -7,6 +7,7 @@ import { tokenSource, tokenFile, readToken, writeToken, LASTING_SEC } from '../l
 import { gate } from '../lib/web-auth.mjs';
 import { cockpitLink } from '../cockpit-link.mjs';
 import { tempDir } from './fakes/tmp.mjs';
+import { POSIX_MODES } from './fakes/platform.mjs';
 
 const SELF = 'http://127.0.0.1:4711';
 const login = (token) => /** @type {any} */ (gate({ method: 'GET', url: `/?t=${token}` }, { token, self: SELF, maxAgeSec: LASTING_SEC }));
@@ -18,8 +19,8 @@ test("with 'file', two starts give the same token, kept readable by the owner on
   const second = tokenSource({ mode: 'file', dir, port: 4711 })();
   assert.match(first, /^[0-9a-f]{64}$/);
   assert.equal(second, first);
-  assert.equal(statSync(tokenFile(dir, 4711)).mode & 0o777, 0o600);
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  if (POSIX_MODES) assert.equal(statSync(tokenFile(dir, 4711)).mode & 0o777, 0o600);
+  if (POSIX_MODES) assert.equal(statSync(dir).mode & 0o777, 0o700);
   assert.notEqual(tokenSource({ mode: 'file', dir, port: 4712 })(), first, 'each port its own token');
 });
 
@@ -65,7 +66,7 @@ test('a token file that holds no token stops with a sentence naming it; a missin
   const file = tokenFile(dir, 4711);
   assert.equal(readToken(file), null);
   writeFileSync(file, 'not a token\n');
-  assert.throws(() => tokenSource({ mode: 'file', dir, port: 4711 })(), new RegExp(`the cockpit token file ${file} holds no token: delete it`));
+  assert.throws(() => tokenSource({ mode: 'file', dir, port: 4711 })(), new RegExp(`the cockpit token file ${file.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')} holds no token: delete it`));
   assert.throws(() => readToken(dir), /EISDIR/, 'any other read error is not taken for a missing file');
 });
 

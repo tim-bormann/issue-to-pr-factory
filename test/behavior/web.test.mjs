@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, uti
 import { join } from 'node:path';
 import { world } from './world.mjs';
 import { tempDir } from '../fakes/tmp.mjs';
+import { POSIX_MODES } from '../fakes/platform.mjs';
 import { gate, clean, implement, settled, ok, factoryComments, polls } from './steps.mjs';
 
 // A private address no network interface of this machine has: webHost must be private, and some
@@ -640,7 +641,7 @@ test("with webToken 'file' and no terminal, the output holds no token, and the b
     await w.until(() => f.output().includes(shown), 20000, 'the cockpit line');
     assert.doesNotMatch(f.output(), /[0-9a-f]{64}/, 'no token in the output');
     const file = join(home, '.config', 'issue-to-pr-factory', 'cockpit', `token-${port}`);
-    assert.equal(statSync(file).mode & 0o777, 0o600);
+    if (POSIX_MODES) assert.equal(statSync(file).mode & 0o777, 0o600);
     const token = readFileSync(file, 'utf8').trim();
     const hello = await fetch(`http://127.0.0.1:${port}/?t=${token}`, { redirect: 'manual' });
     assert.equal(hello.status, 302);

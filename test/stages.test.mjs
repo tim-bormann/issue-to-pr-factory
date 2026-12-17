@@ -1,7 +1,7 @@
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { config } from './fixtures/config.mjs';
 import scorePad from './fixtures/web-app-target.mjs';
 import { runItem, lastStopReason, implementModel, gateDecision, gateKey, reviewOutcome } from '../lib/stages.mjs';
@@ -21,6 +21,8 @@ import { parse } from '../lib/pr-body.mjs';
 import { tempDir } from './fakes/tmp.mjs';
 import { fakeGh, notFaked } from './fakes/gh.mjs';
 import { runBoard } from '../lib/runs.mjs';
+import { FAKE_ROOT, inRoot } from './fakes/root.mjs';
+import { BWRAP_ONLY, WINDOWS } from './fakes/platform.mjs';
 /** @import { Deps } from '../lib/stages.mjs' */
 
 // Wraps the fake's worktree commands: when broken() is true they throw message(), as the real checks do.
@@ -51,7 +53,7 @@ function fakes(o = {}) {
   const queue = [...(o.agent ?? [])];
   /** @type {Deps} */
   const deps = {
-    cfg: { ...config, ...scorePad }, root: '/f', log: () => {},
+    cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: () => {},
     runSetup: async (dir, cfg, port, gitDir) => {
       d.installs.push({ cmd: cfg.setup.map(([c, a]) => [c, ...a].join(' ')).join(' && '), cwd: dir, agentCallsSoFar: d.agentCalls.length, gitDir });
       const r = o.install ?? { code: 0, stdout: '', stderr: '' };
@@ -76,7 +78,7 @@ function fakes(o = {}) {
     // After an agent session the real workspace finds a planted config or .git link
     // before its next git command; here every worktree command after a session throws.
     ws: fakeWorkspace(guarded(() => d.agentCalls.length && (o.configChanged || o.gitLinkChanged), {
-      ensureWorktree: async (n) => { d.worktrees.push(n); return { dir: `/f/worktrees/issue-${n}`, created: true }; },
+      ensureWorktree: async (n) => { d.worktrees.push(n); return { dir: inRoot('worktrees', `issue-${n}`), created: true }; },
       headInfo: async () => ({ sha: head() }),
       // Before setup: what the branch held when the run began (o.setupChanges); after it, what the sessions left.
       againstBase: async () => fakeView({
@@ -487,22 +489,24 @@ test('schemas require every field', () => {
   for (const s of Object.values(schemas)) assert.deepEqual([...s.required].sort(), Object.keys(s.properties).sort());
 });
 // Real bwrap, as in confine.test.mjs: skipped inside an agent's own sandbox, never in the factory's check run.
-const bwrapWorks = (() => { try { execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'], { stdio: 'ignore' }); return true; } catch { return false; } })();
-const real = { skip: bwrapWorks ? false : 'bwrap probe failed on this machine' };
-test('runChecks reports the first failing step with its output', real, async () => {
+// On Windows the checks run unconfined (ADR 0013): `runs` runs there too, `real` (bwrap's own guarantees) does not.
+const bwrapWorks = !WINDOWS && (() => { try { execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+const real = { skip: BWRAP_ONLY || (bwrapWorks ? false : 'bwrap probe failed on this machine') };
+const runs = { skip: WINDOWS ? false : real.skip };
+// The checks as node steps: npm is a batch file on Windows, which the factory does not start there.
+const unit = (code) => ['node', ['-e', code]];
+test('runChecks reports the first failing step with its output', runs, async () => {
   const dir = tempDir('factory-checks-');
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'c', version: '1.0.0', scripts: { test: 'echo BOOM-OUTPUT && exit 1', e2e: 'exit 0' } }));
-  writeFileSync(join(dir, 'package-lock.json'), JSON.stringify({ name: 'c', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'c', version: '1.0.0' } } }));
-  const r = await runChecks(dir, { ...config, ...scorePad }, 4321);
-  assert.equal(r.ok, false); assert.equal(r.failed, 'npm test'); assert.match(r.output, /BOOM-OUTPUT/);
+  const failing = unit("console.log('BOOM-OUTPUT'); process.exit(1)");
+  const r = await runChecks(dir, { ...config, ...scorePad, checks: [failing, unit('')] }, 4321);
+  assert.equal(r.ok, false); assert.equal(r.failed, failing.flat().join(' ')); assert.match(r.output, /BOOM-OUTPUT/);
 });
-test('runChecks passes the port to the e2e run', real, async () => {
+test('runChecks passes the port to the e2e run', runs, async () => {
   const dir = tempDir('factory-checks-');
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'c', version: '1.0.0', scripts: { test: 'exit 0', e2e: 'test "$E2E_PORT" = 4321' } }));
-  writeFileSync(join(dir, 'package-lock.json'), JSON.stringify({ name: 'c', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'c', version: '1.0.0' } } }));
-  assert.deepEqual(await runChecks(dir, { ...config, ...scorePad }, 4321), { ok: true, failed: null, output: '' });
+  const checks = [unit(''), unit("process.exit(process.env.E2E_PORT === '4321' ? 0 : 1)")];
+  assert.deepEqual(await runChecks(dir, { ...config, ...scorePad, checks }, 4321), { ok: true, failed: null, output: '' });
 });
-test('runTestFiles runs the command once per file and names the files whose run passed', real, async () => {
+test('runTestFiles runs the command once per file and names the files whose run passed', runs, async () => {
   const dir = tempDir('factory-testfiles-');
   writeFileSync(join(dir, 'pass.test.mjs'), "import { test } from 'node:test';\ntest('p', () => {});\n");
   writeFileSync(join(dir, 'fail.test.mjs'), "import { test } from 'node:test';\ntest('f', () => { throw new Error('no'); });\n");
@@ -516,12 +520,13 @@ test('runTestFiles runs without network', real, async () => {
   const cfg = { ...config, ...scorePad, testFiles: [['node', ['--test', '{files}']]] };
   assert.deepEqual((await runTestFiles(dir, cfg, 4321, undefined, ['net.test.mjs'])).passed, ['net.test.mjs']);
 });
-test('runTestFiles stops on a timeout and names the command', real, async () => {
+test('runTestFiles stops on a timeout and names the command', runs, async () => {
   const dir = tempDir('factory-testfiles-');
-  const cfg = { ...config, ...scorePad, checkTimeoutMin: 0.01, testFiles: [['sleep', ['{files}']]] };
+  const sleep = 'setTimeout(() => {}, Number(process.argv[1]) * 1000)'; // as sleep <seconds>; Windows has no sleep
+  const cfg = { ...config, ...scorePad, checkTimeoutMin: 0.01, testFiles: [['node', ['-e', sleep, '{files}']]] };
   const r = await runTestFiles(dir, cfg, 4321, undefined, ['5', '0']);
   assert.deepEqual(r.passed, []);
-  assert.equal(r.timedOut.failed, 'sleep 5');
+  assert.equal(r.timedOut.failed, `node -e ${sleep} 5`);
   assert.match(r.timedOut.output, /timed out/);
 });
 // A failed check gets one fix session, a review, and the brakes and checks again; a second failure stops.
@@ -577,7 +582,7 @@ describe('a failed check starts a fix session', () => {
 
   test('refused held-out checks stop at once, with no fix session', async () => {
     const d = fakes({ agent: [gate(90), work(), review(), work(), review()] });
-    checksIn(d, { ok: false, failed: 'held-out checks', output: 'heldOutDir /home/u/runs/t/held is inside the run folder (runDir /home/u/runs/t), which agents can read.' });
+    checksIn(d, { ok: false, failed: 'held-out checks', output: `heldOutDir ${resolve('/home/u/runs/t/held')} is inside the run folder (runDir /home/u/runs/t), which agents can read.` });
     const r = await runItem(issue, 'implement', d.deps, 4201);
     assert.equal(r.outcome, 'parked');
     assert.deepEqual(sessions(d), ['gate', 'implement', 'review']);
@@ -860,7 +865,7 @@ test('each check asks for the base once and reads only against that base', async
 test('dependencies are installed in the worktree before the first agent session', async () => {
   const d = fakes({ agent: [gate(5, ['What?'])] });
   await runItem(issue, 'implement', d.deps, 4201);
-  assert.deepEqual(d.installs, [{ cmd: 'npm ci', cwd: '/f/worktrees/issue-1', agentCallsSoFar: 0, gitDir: '/f/repo/.git' }]);
+  assert.deepEqual(d.installs, [{ cmd: 'npm ci', cwd: inRoot('worktrees', 'issue-1'), agentCallsSoFar: 0, gitDir: inRoot('repo', '.git') }]);
 });
 test('a failed npm ci parks before any agent session', async () => {
   const d = fakes({ install: { code: 1, stdout: '', stderr: 'npm ERR! lockfile out of sync' } });
@@ -1006,7 +1011,7 @@ test('a worktree left dirty by a killed run parks explore before the first sessi
   assert.equal(r.outcome, 'parked');
   assert.equal(d.agentCalls.length, 0);
   assert.match(d.comments[0], /uncommitted changes/);
-  assert.match(d.comments[0], /worktrees\/issue-1/);
+  assert.match(d.comments[0], /worktrees[\\/]issue-1/);
 });
 // An implement run keeps what a stopped run left as a commit, before the base merge and setup, and goes on.
 function dirtyImplement(o = {}) {
@@ -1073,7 +1078,7 @@ test('an implement run parks as before when the tree is still dirty after undoin
   assert.equal(r.outcome, 'parked');
   assert.equal(d.agentCalls.length, 0);
   assert.match(d.comments[0], /uncommitted changes/);
-  assert.match(d.comments[0], /worktrees\/issue-1/);
+  assert.match(d.comments[0], /worktrees[\\/]issue-1/);
 });
 // A merge session stopped at the usage limit leaves the base merge half done: the retry undoes it and merges again after setup.
 for (const [stage, item, sessions, outcome] of /** @type {[string, typeof issue, ReturnType<typeof ok>[], string][]} */ ([
@@ -1107,7 +1112,7 @@ test('a branch that already changes a protected file parks before setup, in ever
     assert.equal(r.outcome, 'parked', stage);
     assert.equal(d.installs.length, 0, stage);
     assert.equal(d.agentCalls.length, 0, stage);
-    assert.match(d.comments[0], /The branch changes protected files, so the factory did not run setup with network on it:\n- protected file changed: package-lock\.json\nReview them in `.*worktrees\/issue-1`; to go ahead, merge or revert them, then remove the label\./, stage);
+    assert.match(d.comments[0], /The branch changes protected files, so the factory did not run setup with network on it:\n- protected file changed: package-lock\.json\nReview them in `.*worktrees[\\/]issue-1`; to go ahead, merge or revert them, then remove the label\./, stage);
   }
 });
 test('a changed existing test does not stop setup: tests do not run there', async () => {
@@ -1146,7 +1151,7 @@ describe('automerge', () => {
     const queue = [...sessions];
     let commits = 0;
     const d = {
-      cfg: { ...config, ...scorePad, ...held, target: 'web-app', autoMerge }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad, ...held, target: 'web-app', autoMerge }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async (a) => {
         seen.push(a.prompt.match(/<!-- session: (\w+) -->/)[1]);
@@ -1472,7 +1477,7 @@ describe('merge session', () => {
   function fakes({ merge = 'conflict', resolved = true, before = { park: null, flags: [] } } = {}) {
     const d = { events: [], comments: [], sessions: [] };
     d.deps = {
-      cfg: { ...config, ...scorePad }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => { d.events.push('setup'); return { ok: true, failed: null, output: '' }; },
       runAgent: async (a) => {
         const name = a.prompt.split('\n')[0].replace(/<!-- session: (\w+) -->/, '$1');
@@ -1488,7 +1493,7 @@ describe('merge session', () => {
         setDraft: async () => {}, updatePullRequestBody: async () => {},
       }),
       ws: fakeWorkspace({
-        ensureWorktree: async (n) => ({ dir: `/f/worktrees/issue-${n}`, created: false }),
+        ensureWorktree: async (n) => ({ dir: inRoot('worktrees', `issue-${n}`), created: false }),
         mergeBase: async () => { d.events.push('mergeBase'); return merge; },
         abortMerge: async () => { d.events.push('abortMerge'); },
         mergeResolved: async () => { d.events.push('mergeResolved'); return resolved; },
@@ -1558,7 +1563,7 @@ describe('base branch merge', () => {
       ok({ verdict: 'clean', findings: [] }),
     ];
     d.deps = {
-      cfg: { ...config, ...scorePad }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => { d.events.push('setup'); return { ok: true, failed: null, output: '' }; },
       runAgent: async (a) => { d.events.push('agent'); return queue.shift(); },
       runChecks: async () => ({ ok: true, failed: null, output: '' }),
@@ -1570,7 +1575,7 @@ describe('base branch merge', () => {
         setDraft: async () => {}, updatePullRequestBody: async () => {},
       }),
       ws: fakeWorkspace({
-        ensureWorktree: async (n) => ({ dir: `/f/worktrees/issue-${n}`, created: false }),
+        ensureWorktree: async (n) => ({ dir: inRoot('worktrees', `issue-${n}`), created: false }),
         mergeBase: async (dir) => { d.events.push(`mergeBase ${dir}`); return merge; },
         abortMerge: async (dir) => { d.events.push(`abortMerge ${dir}`); },
         push: async () => { d.events.push('push'); },
@@ -1583,7 +1588,7 @@ describe('base branch merge', () => {
     test(`${stage}: the base branch is merged in before the first session`, async () => {
       const d = fakes('clean');
       await runItem({ ...issue, labels: [`agent:${stage}`] }, stage, d.deps, 4201);
-      const merged = d.events.indexOf('mergeBase /f/worktrees/issue-1');
+      const merged = d.events.indexOf(`mergeBase ${inRoot('worktrees', 'issue-1')}`);
       assert.ok(merged >= 0, d.events.join(', '));
       assert.ok(merged < d.events.indexOf('agent'), d.events.join(', '));
     });
@@ -1626,7 +1631,7 @@ describe('owner comments in prompts', () => {
     const calls = [];
     const queue = [...agent];
     const d = {
-      cfg: { ...config, ...scorePad }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async (a) => { calls.push(a); const r = queue.shift(); if (!r) throw new Error('unexpected agent call'); return r; },
       runChecks: async () => ({ ok: true, failed: null, output: '' }),
@@ -1672,7 +1677,7 @@ describe('detached HEAD', () => {
     let onBranch = true;
     const queue = [ok({ confidence: 90, questions: [] }), ok({ status: 'complete', summary: 'Done.', detail: '' }), ok({ verdict: 'clean', findings: [] })];
     const d = {
-      cfg: { ...config, ...scorePad }, root: '/f', log: (m) => logs.push(m),
+      cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: (m) => logs.push(m),
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async () => { const r = queue.shift(); if (!queue.length) onBranch = false; return r; },
       runChecks: async () => ({ ok: true, failed: null, output: '' }),
@@ -1734,7 +1739,7 @@ describe('draft stops', () => {
     const queue = [ok({ confidence: 87, questions: [] }), ok({ status: 'complete', summary: 'Changed undo.', detail: '' }), ok({ verdict: 'clean', findings: [] })];
     let sessions = 0;
     const d = {
-      cfg: { ...config, ...scorePad, target: 'web-app', model: 'opus-test', gateModel: 'opus-test' }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad, target: 'web-app', model: 'opus-test', gateModel: 'opus-test' }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async (a) => { if (!a.readOnly) sessions++; return queue.shift(); },
       runChecks: async () => ({ ok: true, failed: null, output: '' }),
@@ -1745,7 +1750,7 @@ describe('draft stops', () => {
         setDraft: async () => {}, updatePullRequestBody: async () => {},
       }),
       ws: fakeWorkspace({
-        ensureWorktree: async (n) => ({ dir: `/f/worktrees/issue-${n}`, created: true }),
+        ensureWorktree: async (n) => ({ dir: inRoot('worktrees', `issue-${n}`), created: true }),
         headInfo: async () => ({ sha: `abc${sessions}` }),
         againstBase: async () => fakeView({ changes: async () => [{ status: 'M', path: 'test/unit/scoring.test.js' }], messages: async () => ['Fix undo'] }),
         isClean: async () => true, mergeBase: async () => 'clean',
@@ -1855,7 +1860,7 @@ describe('gate model', () => {
     const queue = [ok({ confidence: 87, questions: [] }), ok({ status: 'complete', summary: 'Changed undo.', detail: '' }), ok({ verdict: 'clean', findings: [] })];
     let sessions = 0;
     const d = {
-      cfg: { ...config, ...scorePad, target: 'web-app', ...models }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad, target: 'web-app', ...models }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async (a) => { seen.push(a.cfg.model); if (!a.readOnly) sessions++; return queue.shift(); },
       runChecks: async () => ({ ok: true, failed: null, output: '' }),
@@ -1866,7 +1871,7 @@ describe('gate model', () => {
         setDraft: async () => {}, updatePullRequestBody: async () => {},
       }),
       ws: fakeWorkspace({
-        ensureWorktree: async (n) => ({ dir: `/f/worktrees/issue-${n}`, created: true }),
+        ensureWorktree: async (n) => ({ dir: inRoot('worktrees', `issue-${n}`), created: true }),
         headInfo: async () => ({ sha: `abc${sessions}` }),
         againstBase: async () => fakeView({ changes: async () => [{ status: 'M', path: 'src/state.js' }], messages: async () => ['Fix undo'] }),
         isClean: async () => true, mergeBase: async () => 'clean',
@@ -1918,7 +1923,7 @@ describe('implement model', () => {
       ok({ status: 'complete', summary: 'Fixed.', detail: '' }), ok({ verdict: 'clean', findings: [] })];
     let sessions = 0;
     const d = {
-      cfg: { ...config, ...scorePad, target: 'web-app', ...models }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad, target: 'web-app', ...models }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async (a) => {
         seen.push({ session: a.prompt.match(/<!-- session: (\w+) -->/)[1], model: a.cfg.model });
@@ -1933,7 +1938,7 @@ describe('implement model', () => {
         setDraft: async () => {}, updatePullRequestBody: async () => {},
       }),
       ws: fakeWorkspace({
-        ensureWorktree: async (n) => ({ dir: `/f/worktrees/issue-${n}`, created: true }),
+        ensureWorktree: async (n) => ({ dir: inRoot('worktrees', `issue-${n}`), created: true }),
         headInfo: async () => ({ sha: `abc${sessions}` }),
         againstBase: async () => fakeView({ changes: async () => [{ status: 'M', path: 'src/state.js' }], messages: async () => ['Fix undo'] }),
         isClean: async () => true, mergeBase: async () => 'clean',
@@ -2031,7 +2036,7 @@ describe('leftovers', () => {
     const queue = [ok({ confidence: 90, questions: [] }), ok({ status: 'complete', summary: 'Done.', detail: '' }), ok({ verdict: 'clean', findings: [] })];
     let sessionsDone = false;
     const d = {
-      cfg: { ...config, ...scorePad }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async () => { const r = queue.shift(); if (!queue.length) sessionsDone = true; return r; },
       runChecks: async () => { order.push('checks'); return { ok: true, failed: null, output: '' }; },
@@ -2065,7 +2070,7 @@ describe('provenance', () => {
     const queue = [ok({ confidence: 87, questions: [] }), ok({ status: 'complete', summary: 'Changed undo.', detail: '' }), ok({ verdict: 'clean', findings: [] })];
     let sessions = 0;
     const d = {
-      cfg: { ...config, ...scorePad, target: 'web-app', model: 'opus-test', gateModel: 'opus-test' }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad, target: 'web-app', model: 'opus-test', gateModel: 'opus-test' }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async (a) => { if (!a.readOnly) sessions++; return queue.shift(); },
       runChecks: async () => ({ ok: true, failed: null, output: '' }),
@@ -2076,7 +2081,7 @@ describe('provenance', () => {
         setDraft: async () => {}, updatePullRequestBody: async () => {},
       }),
       ws: fakeWorkspace({
-        ensureWorktree: async (n) => ({ dir: `/f/worktrees/issue-${n}`, created: true }),
+        ensureWorktree: async (n) => ({ dir: inRoot('worktrees', `issue-${n}`), created: true }),
         headInfo: async () => ({ sha: `abc${sessions}` }),
         againstBase: async () => fakeView({ changes: async () => [{ status: 'M', path: 'src/state.js' }], messages: async () => ['Fix undo'] }),
         isClean: async () => true, mergeBase: async () => 'clean',
@@ -2127,7 +2132,7 @@ describe('park and pull request text', () => {
     const queue = [ok(gate), ok({ status: 'complete', summary: 'Changed undo.', detail: '' }), ok({ verdict: 'clean', findings: [] })];
     let sessions = 0;
     const d = {
-      cfg: { ...config, ...scorePad, target: 'web-app', model: 'opus-test', gateModel: 'opus-test' }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad, target: 'web-app', model: 'opus-test', gateModel: 'opus-test' }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async (a) => { if (!a.readOnly) sessions++; return queue.shift(); },
       runChecks: async () => ({ ok: true, failed: null, output: '' }),
@@ -2138,7 +2143,7 @@ describe('park and pull request text', () => {
         setDraft: async () => {}, updatePullRequestBody: async () => {},
       }),
       ws: fakeWorkspace({
-        ensureWorktree: async (n) => ({ dir: `/f/worktrees/issue-${n}`, created: true }),
+        ensureWorktree: async (n) => ({ dir: inRoot('worktrees', `issue-${n}`), created: true }),
         headInfo: async () => ({ sha: `abc${sessions}` }),
         againstBase: async () => fakeView({ changes: async () => changes, messages: async () => ['Fix undo'] }),
         isClean: async () => true, mergeBase: async () => 'clean',
@@ -2381,7 +2386,7 @@ describe('skipped tests', () => {
     const opened = [], diffs = [];
     const queue = [ok({ confidence: 90, questions: [] }), ok({ status: 'complete', summary: 'Done.', detail: '' }), ok({ verdict: 'clean', findings: [] })];
     const d = {
-      cfg: { ...config, ...scorePad }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async () => queue.shift() ?? (() => { throw new Error('unexpected agent call'); })(),
       runChecks: async () => ({ ok: true, failed: null, output: '' }),
@@ -2687,7 +2692,7 @@ describe('warning lines', () => {
     const queue = [ok({ confidence: 87, questions: [] }), ok({ status: 'complete', summary: 'Changed undo.', detail: '' }),
       ok({ verdict: 'clean', findings: [], test_concerns: [concern] })];
     const d = {
-      cfg: { ...config, ...scorePad, target: 'web-app', model: 'opus-test', gateModel: 'opus-test' }, root: '/f', log: () => {},
+      cfg: { ...config, ...scorePad, target: 'web-app', model: 'opus-test', gateModel: 'opus-test' }, root: FAKE_ROOT, log: () => {},
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async () => queue.shift(),
       runChecks: async () => ({ ok: true, failed: null, output: '' }),
@@ -2698,7 +2703,7 @@ describe('warning lines', () => {
         setDraft: async () => {}, updatePullRequestBody: async () => {},
       }),
       ws: fakeWorkspace({
-        ensureWorktree: async (n) => ({ dir: `/f/worktrees/issue-${n}`, created: true }),
+        ensureWorktree: async (n) => ({ dir: inRoot('worktrees', `issue-${n}`), created: true }),
         headInfo: async () => ({ sha: 'abc' }),
         againstBase: async () => fakeView({ changes: async () => [{ status: 'M', path: 'src/undo.js' }], messages: async () => ['Fix undo'] }),
         isClean: async () => true, mergeBase: async () => 'clean',
@@ -3148,18 +3153,18 @@ describe('held-out checks', () => {
     const base = tempDir('factory-held-');
     const runDir = join(base, 'run'), dir = join(runDir, 'worktrees', 'issue-1'), held = join(base, 'held');
     mkdirSync(dir, { recursive: true }); mkdirSync(held);
-    writeFileSync(join(held, 'check.sh'), script);
-    return { dir, held, home: base, cfg: { ...config, runDir, checks: [], heldOutDir: held, heldOutChecks: [['sh', ['{heldOut}/check.sh']]] } };
+    writeFileSync(join(held, 'check.mjs'), script);
+    return { dir, held, home: base, cfg: { ...config, runDir, checks: [], heldOutDir: held, heldOutChecks: [['node', ['{heldOut}/check.mjs']]] } };
   }
 
-  test('held-out checks run after the checks, with their folder readable', real, async () => {
-    const { dir, cfg, home } = setupDirs('test -d "$PWD" && echo HELD-RAN && exit 1\n');
+  test('held-out checks run after the checks, with their folder readable', runs, async () => {
+    const { dir, cfg, home } = setupDirs("import { statSync } from 'node:fs';\nif (statSync(process.cwd()).isDirectory()) { console.log('HELD-RAN'); process.exit(1); }\n");
     const r = await runChecks(dir, cfg, 4321, undefined, { home });
     assert.equal(r.ok, false); assert.equal(r.heldOut, true); assert.match(r.output, /HELD-RAN/);
   });
 
-  test('passing held-out checks pass', real, async () => {
-    const { dir, cfg, home } = setupDirs('exit 0\n');
+  test('passing held-out checks pass', runs, async () => {
+    const { dir, cfg, home } = setupDirs('process.exit(0);\n');
     assert.equal((await runChecks(dir, cfg, 4321, undefined, { home })).ok, true);
   });
 
@@ -3191,7 +3196,7 @@ describe('held-out checks', () => {
   test('a held-out folder outside the home folder is refused: setup and checks see everything but the home folder', async () => {
     const r = await refusal({ heldOutDir: '/srv/held' });
     assert.deepEqual(r, { ok: false, failed: 'held-out checks', ran: false,
-      output: 'heldOutDir /srv/held is outside the home folder, which is all that setup and checks cannot read.' });
+      output: `heldOutDir ${resolve('/srv/held')} is outside the home folder, which is all that setup and checks cannot read.` });
   });
 
   test('the home folder itself is refused as the held-out folder: the readable folders lie in it', async () => {
@@ -3202,7 +3207,7 @@ describe('held-out checks', () => {
   test('a held-out folder inside a run folder written with ~ is refused', async () => {
     const r = await refusal({ runDir: '~/runs/t', heldOutDir: '/home/u/runs/t/held' });
     assert.deepEqual(r, { ok: false, failed: 'held-out checks', ran: false,
-      output: 'heldOutDir /home/u/runs/t/held is inside the run folder (runDir ~/runs/t), which agents can read.' });
+      output: `heldOutDir ${resolve('/home/u/runs/t/held')} is inside the run folder (runDir ~/runs/t), which agents can read.` });
   });
 
   test('a held-out folder written with ~ inside the run folder is refused', async () => {
@@ -3213,19 +3218,19 @@ describe('held-out checks', () => {
   test('a held-out folder inside a runtimeRead folder is refused', async () => {
     const r = await refusal({ heldOutDir: '~/.nvm/held' });
     assert.deepEqual(r, { ok: false, failed: 'held-out checks', ran: false,
-      output: 'heldOutDir /home/u/.nvm/held is inside runtimeRead ~/.nvm, which agents, setup and checks can read.' });
+      output: `heldOutDir ${resolve('/home/u/.nvm/held')} is inside runtimeRead ~/.nvm, which agents, setup and checks can read.` });
   });
 
   test('a held-out folder inside a sandboxRead folder is refused', async () => {
     const r = await refusal({ sandboxRead: ['/home/u/.cache/x'], heldOutDir: '/home/u/.cache/x/held' });
     assert.deepEqual(r, { ok: false, failed: 'held-out checks', ran: false,
-      output: 'heldOutDir /home/u/.cache/x/held is inside sandboxRead /home/u/.cache/x, which agents, setup and checks can read.' });
+      output: `heldOutDir ${resolve('/home/u/.cache/x/held')} is inside sandboxRead /home/u/.cache/x, which agents, setup and checks can read.` });
   });
 
   test("a held-out folder inside the factory's skills folder is refused", async () => {
     const r = await refusal({ skillsDir: '/home/u/factory/skills', heldOutDir: '/home/u/factory/skills/held' });
     assert.deepEqual(r, { ok: false, failed: 'held-out checks', ran: false,
-      output: 'heldOutDir /home/u/factory/skills/held is inside skillsDir /home/u/factory/skills, which agents can read.' });
+      output: `heldOutDir ${resolve('/home/u/factory/skills/held')} is inside skillsDir /home/u/factory/skills, which agents can read.` });
   });
 
   test('a held-out folder in the home folder outside every readable folder is accepted', async () => {
@@ -3248,7 +3253,7 @@ describe('held-out checks', () => {
     const ok = (output) => ({ ok: true, output, reason: '', sessionId: 's' });
     const queue = [ok({ confidence: 90, questions: [] }), ok({ status: 'complete', summary: 'Done.', detail: '' }), ok({ verdict: 'clean', findings: [] })];
     const d = {
-      cfg: { ...config, repo: 'x/y', baseBranch: 'main' }, root: '/f', log: (l) => lines.push(l),
+      cfg: { ...config, repo: 'x/y', baseBranch: 'main' }, root: FAKE_ROOT, log: (l) => lines.push(l),
       runSetup: async () => ({ ok: true, failed: null, output: '' }),
       runAgent: async () => queue.shift(),
       runChecks: async () => ({ ok: false, failed: 'sh /h/check.sh', output: 'SECRET-ASSERTION', heldOut: true }),
@@ -3290,9 +3295,9 @@ describe('tests that pass without the change', () => {
   test('the new and changed tests run on the pinned base before the push; support files are not run', async () => {
     const d = on(fakes({ agent: [gate(90), work(), review()] }));
     assert.equal((await runItem(issue, 'implement', d.deps, 4201)).outcome, 'done');
-    assert.deepEqual(d.onBase, [{ dir: '/f/worktrees/issue-1', sha: 'b'.repeat(40), testDirs: ['test/', 'e2e/'], pushedYet: 0 }]);
+    assert.deepEqual(d.onBase, [{ dir: inRoot('worktrees', 'issue-1'), sha: 'b'.repeat(40), testDirs: ['test/', 'e2e/'], pushedYet: 0 }]);
     assert.deepEqual(d.ranFiles, ['test/undo.test.js']);
-    assert.equal(d.ranGitDir, '/f/repo/.git');
+    assert.equal(d.ranGitDir, inRoot('repo', '.git'));
     assert.deepEqual(d.pushed, ['factory/issue-1']);
   });
 
@@ -3935,7 +3940,8 @@ describe('embedded images', () => {
     assert.equal((await runItem(withImage, 'implement', d.deps, 4201)).outcome, 'done');
     const folder = join(root, 'logs', 'issue-1', 'images');
     for (const c of d.agentCalls) {
-      const allow = agentSettings(c.cwd, c.cfg).permissions.allow;
+      // In the Linux rule form, the folder as it is; agent.test.mjs checks how Windows writes it.
+      const allow = agentSettings(c.cwd, c.cfg, 'linux').permissions.allow;
       assert.ok(allow.includes(`Read(/${folder}/**)`), c.session);
       assert.ok(!allow.some((r) => r.includes(join(root, 'logs')) && r !== `Read(/${folder}/**)`), c.session);
     }

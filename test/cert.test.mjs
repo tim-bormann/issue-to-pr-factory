@@ -5,6 +5,7 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { certFor, homeNetwork, selfSigned } from '../lib/cert.mjs';
 import { tempDir } from './fakes/tmp.mjs';
+import { POSIX_MODES } from './fakes/platform.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 const now = Date.UTC(2026, 11, 3, 12, 0, 0);
@@ -62,8 +63,8 @@ test('certFor writes the files, the key at 0600 in a 0700 folder', () => {
   const got = certFor(dir, '192.168.1.20', now);
   assert.equal(readFileSync(join(dir, 'cert.pem'), 'utf8'), got.cert);
   assert.equal(readFileSync(join(dir, 'key.pem'), 'utf8'), got.key);
-  assert.equal(statSync(join(dir, 'key.pem')).mode & 0o777, 0o600);
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  if (POSIX_MODES) assert.equal(statSync(join(dir, 'key.pem')).mode & 0o777, 0o600);
+  if (POSIX_MODES) assert.equal(statSync(dir).mode & 0o777, 0o700);
   assert.equal(got.fingerprint, new X509Certificate(got.cert).fingerprint256);
 });
 
@@ -81,7 +82,7 @@ test('certFor makes new files for another IP', () => {
   const second = certFor(dir, '10.0.0.5', now);
   assert.notEqual(second.fingerprint, first.fingerprint);
   assert.equal(new X509Certificate(readFileSync(join(dir, 'cert.pem'))).checkIP('10.0.0.5'), '10.0.0.5');
-  assert.equal(statSync(join(dir, 'key.pem')).mode & 0o777, 0o600);
+  if (POSIX_MODES) assert.equal(statSync(join(dir, 'key.pem')).mode & 0o777, 0o600);
 });
 
 test('certFor makes new files when 30 days or less are left', () => {

@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { logPath, readLog } from '../lib/sessions.mjs';
 import { pullRequest, rework, mergedByAutoMerge } from '../lib/comments.mjs';
 import { tempDir } from './fakes/tmp.mjs';
+import { inRoot } from './fakes/root.mjs';
 
 /** The routes with a fake board whose stop answers `running`, and the log lines they write. */
 function setup(running) {
@@ -78,7 +79,7 @@ test('stop the factory without a stopFactory is not found and logs nothing', asy
 function inboxSetup({ fail = null } = {}) {
   const calls = { candidates: 0, open: 0 };
   let time = 1_000_000;
-  const cfg = { ...config, repo: 'me/web', runDir: '/f/runs/web' };
+  const cfg = { ...config, repo: 'me/web', runDir: inRoot('runs', 'web') };
   const candidates = [{ number: 7, kind: 'issue', title: 'Item 7', body: 'Body 7', labels: [cfg.states.needsHuman], headRef: null,
     comments: [{ author: cfg.owner, body: stopped('implement', 'It broke.', cfg.states.needsHuman), at: '2026-11-01T01:00:00Z' }] }];
   const openIssues = [{ number: 9, title: 'Issue 9', url: 'https://github.com/me/web/issues/9', body: 'Do it.', labels: [], blockedBy: [],
@@ -132,7 +133,7 @@ test('a gh failure that is not an Error answers 502 with what it threw', async (
 
 /** The retry and approve routes with a fake `gh` that keeps labels and comments and records each write in order. */
 function actionSetup({ failRemove = null, labels = null, stop = stopped('implement', 'It broke.', config.states.needsHuman) } = {}) {
-  const cfg = { ...config, repo: 'me/web', runDir: '/f/runs/web' };
+  const cfg = { ...config, repo: 'me/web', runDir: inRoot('runs', 'web') };
   /** @type {any[][]} */
   const calls = [];
   /** @type {string[]} */
@@ -276,7 +277,7 @@ async function beforeSetup(cfg, head = SHA) {
  */
 async function setupRoutes({ stop = null, labels = null, extra = [], diff = 'diff --git a/package.json b/package.json\n', failRemove = null,
   failList = null, failComment = null } = {}) {
-  const cfg = { ...config, repo: 'me/web', runDir: '/f/runs/web', protectedFiles: ['package.json'], protectedDirs: ['scripts/'] };
+  const cfg = { ...config, repo: 'me/web', runDir: inRoot('runs', 'web'), protectedFiles: ['package.json'], protectedDirs: ['scripts/'] };
   /** @type {any[][]} */
   const calls = [];
   /** @type {string[]} */
@@ -392,7 +393,7 @@ test('the setup diff without protected paths in the config asks for the built-in
 });
 
 test('failures that are not Errors are reported with what was thrown', async () => {
-  const cfg = { ...config, repo: 'me/web', runDir: '/f/runs/web', protectedFiles: ['package.json'] };
+  const cfg = { ...config, repo: 'me/web', runDir: inRoot('runs', 'web'), protectedFiles: ['package.json'] };
   const candidate = { number: 7, kind: 'issue', title: 'Item 7', body: 'Body 7', labels: [cfg.states.needsHuman], headRef: null,
     comments: [{ author: cfg.owner, body: await beforeSetup(cfg), at: '2026-11-01T01:00:00Z' }] };
   /** @type {string[]} */
