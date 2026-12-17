@@ -183,7 +183,8 @@ export async function world({ seed = SEED, settings = {}, name = 'demo', labels 
         env: envFor({ ...env, PATH: pathWith(BINS, process.env.PATH), FAKE_GH_STATE: ghState, FAKE_CLAUDE_SCRIPT: script, FAKE_CLAUDE_LOG: log,
           CLAUDE_CONFIG_DIR: claudeConfig, FACTORY_PAGE_DIR: pageDir, ...(home && homeEnv(home, env)) }),
         // The IPC channel on Windows comes after the three streams and changes none of them.
-        stdio: /** @type {['ignore', 'pipe', 'pipe']} */ (WINDOWS ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe']), detached: true, windowsHide: true,
+        // Not detached on Windows: a factory without a console would give each program it starts a window (lib/exec.mjs).
+        stdio: /** @type {['ignore', 'pipe', 'pipe']} */ (WINDOWS ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe']), detached: !WINDOWS, windowsHide: true,
       });
       let out = '';
       proc.stdout.on('data', (d) => { out += d; });

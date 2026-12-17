@@ -166,3 +166,16 @@ test("killGroup for Windows kills the child's tree, or the child itself when tas
   killGroup(child, 'SIGKILL', 'win32');
   assert.notEqual(await exited, 0);
 });
+
+// A program the factory starts gets no window on Windows, and nor does any console program it starts in turn (git
+// starts git, npm starts node): each would be a window on the screen, and one that fails stays open. Here node starts
+// PowerShell, which reports its console: it must have none with a window, and must not share the factory's, whose
+// Ctrl-C would reach it.
+test('on Windows a started program and the console programs it starts get no window', { skip: WINDOWS ? false : 'only Windows gives a console program a window' }, async () => {
+  const report = "Add-Type -Name C -Namespace K -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow(); [DllImport(\"kernel32.dll\")] public static extern uint GetConsoleProcessList(uint[] l, uint n);'; $l = New-Object UInt32[] 64; $n = [K.C]::GetConsoleProcessList($l, 64); 'window=' + [K.C]::GetConsoleWindow() + ' attached=' + (($l[0..($n-1)]) -join ',')";
+  const r = await run(...node(`process.stdout.write(require('child_process').spawnSync('powershell.exe', ['-NoProfile', '-Command', ${JSON.stringify(report)}], { encoding: 'utf8' }).stdout)`), { timeoutMs: 60_000 });
+  assert.equal(r.code, 0, r.stderr);
+  const [, window, attached] = /window=(\d+) attached=([\d,]+)/.exec(r.stdout) ?? [];
+  assert.equal(window, '0', r.stdout);
+  assert.ok(!attached.split(',').includes(String(process.pid)), `the factory's console is shared: ${r.stdout}`);
+});
