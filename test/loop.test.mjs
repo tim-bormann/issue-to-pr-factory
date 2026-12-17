@@ -40,7 +40,7 @@ function fakes(o = {}) {
       authenticatedLogin: async () => o.login ?? 'dennis-brutski',
     },
     ws: fakeWorkspace({ listWorktrees: async () => o.worktrees ?? [], removeWorktree: async (n) => { d.removed.push(n); } }),
-    run: async (cmd) => ({ code: (o.failing ?? []).includes(cmd) ? 1 : 0, stdout: '', stderr: 'nope', timedOut: false }),
+    run: async (path) => { const cmd = path.split(/[\\/]/).pop().replace(/\.exe$/i, ''); return { code: (o.failing ?? []).includes(cmd) ? 1 : 0, stdout: o.stdout?.[cmd] ?? '', stderr: 'nope', timedOut: false }; },
   };
   return d;
 }
@@ -199,6 +199,17 @@ test('on Windows preflight does not ask for bwrap', async () => {
   const d = fakes({ failing: ['bwrap'] });
   assert.equal(await preflight({ ...d.deps, platform: 'win32' }), undefined);
 });
+// whoami /groups /fo csv /nh, one line per group: name, type, SID, attributes. The SIDs are the same in every language.
+const STANDARD = '"Everyone","Well-known group","S-1-1-0","Mandatory group"\r\n"BUILTIN\\Users","Alias","S-1-5-32-545","Mandatory group"\r\n';
+const ADMIN = STANDARD + '"BUILTIN\\Administrators","Alias","S-1-5-32-544","Group used for deny only"\r\n';
+test('on Windows preflight passes for a standard account', async () =>
+  assert.equal(await preflight({ ...fakes({ stdout: { whoami: STANDARD } }).deps, platform: 'win32' }), undefined));
+test('on Windows preflight refuses an administrator, even unelevated', async () =>
+  assert.rejects(preflight({ ...fakes({ stdout: { whoami: ADMIN } }).deps, platform: 'win32' }), /runs as an administrator.*docs\/adr\/0013/));
+test('on Windows preflight refuses when the groups cannot be read', async () =>
+  assert.rejects(preflight({ ...fakes({ failing: ['whoami'] }).deps, platform: 'win32' }), /whoami \/groups. failed: nope/));
+test('elsewhere preflight does not ask for the groups', async () =>
+  assert.equal(await preflight({ ...fakes({ failing: ['whoami'], stdout: { whoami: ADMIN } }).deps, platform: 'linux' }), undefined));
 test('the sandbox error names the probe and points to the README, not a plan', async () => {
   const e = await preflight({ ...fakes({ failing: ['bwrap'] }).deps, platform: 'linux' }).catch((x) => x);
   assert.match(e.message, /bwrap --ro-bind \/ \/ --dev \/dev --unshare-net true/);
