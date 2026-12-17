@@ -45,8 +45,9 @@ test('when the poll sees planted git config first, the run still parks with a co
     // The implement session plants config in the clone and then hangs, so the poll's check sees the config before the run can.
     w.script(n, [gate(90), { ...implement({ 'src/a.js': 'export const a = 2;\n' }, 'Change a'), gitConfig: { 'credential.helper': '!true' }, hang: true }]);
     const f = w.start();
-    // The hanging session would end by itself after 60 seconds; the factory must not wait for it.
-    const code = await Promise.race([f.exited, new Promise((r) => setTimeout(() => r('still running'), 30_000).unref())]);
+    // The hanging session would end by itself 60 seconds after it started, and it starts after the factory does: an exit
+    // within 55 seconds of the start is one that did not wait for it, however slow the start (Windows starts programs slowly).
+    const code = await Promise.race([f.exited, new Promise((r) => setTimeout(() => r('still running'), 55_000).unref())]);
     assert.equal(code, 1, f.output());
     assert.match(f.output(), /clone's git config .* was changed/);
     assert.ok(!existsSync(join(w.runDir, 'factory.lock')), 'the lock is free');
