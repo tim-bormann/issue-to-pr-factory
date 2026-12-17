@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { config } from './fixtures/config.mjs';
 import { stopOf, worktreeOf, inboxOf } from '../lib/stops.mjs';
 import { stopped, didNotStart } from '../lib/comments.mjs';
+import { inRoot } from './fakes/root.mjs';
 
 const OWNER = config.owner;
-const cfg = { ...config, target: 'web', repo: 'me/web', runDir: '/f/runs/web' };
+const cfg = { ...config, target: 'web', repo: 'me/web', runDir: inRoot('runs', 'web') };
 const at = (h) => `2026-11-01T${String(h).padStart(2, '0')}:00:00Z`;
 const says = (body, h, author = OWNER) => ({ author, body, at: at(h) });
 const STOP = stopped('implement', 'A check failed.', 'agent:needs-human');
@@ -31,9 +32,9 @@ test('no stop comment: the label was set by hand; the answers are all the owner\
 });
 
 test('the worktree of an issue, and of a pull request through its branch', () => {
-  assert.equal(worktreeOf(item(7), cfg), '/f/runs/web/worktrees/issue-7');
-  assert.equal(worktreeOf(item(30, [], { kind: 'pr', headRef: 'factory/issue-7' }), cfg), '/f/runs/web/worktrees/issue-7');
-  assert.equal(worktreeOf(item(31, [], { kind: 'pr', headRef: 'feature' }), cfg), '/f/runs/web/worktrees/issue-31');
+  assert.equal(worktreeOf(item(7), cfg), inRoot('runs', 'web', 'worktrees', 'issue-7'));
+  assert.equal(worktreeOf(item(30, [], { kind: 'pr', headRef: 'factory/issue-7' }), cfg), inRoot('runs', 'web', 'worktrees', 'issue-7'));
+  assert.equal(worktreeOf(item(31, [], { kind: 'pr', headRef: 'feature' }), cfg), inRoot('runs', 'web', 'worktrees', 'issue-31'));
 });
 
 test('inboxOf: only agent:needs-human items, oldest stop first, hand-set labels last', () => {
@@ -46,7 +47,7 @@ test('inboxOf: only agent:needs-human items, oldest stop first, hand-set labels 
   const exists = (p) => p.endsWith('issue-9');
   assert.deepEqual(inboxOf(items, cfg, exists), [
     { number: 2, kind: 'pr', title: 'Item 2', url: 'https://github.com/me/web/pull/2', body: 'Body 2',
-      stop: STOP, answers: [], worktree: '/f/runs/web/worktrees/issue-9' },
+      stop: STOP, answers: [], worktree: inRoot('runs', 'web', 'worktrees', 'issue-9') },
     { number: 1, kind: 'issue', title: 'Item 1', url: 'https://github.com/me/web/issues/1', body: 'Body 1',
       stop: STOP, answers: [], worktree: null },
     { number: 4, kind: 'issue', title: 'Item 4', url: 'https://github.com/me/web/issues/4', body: 'Body 4',

@@ -9,6 +9,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { world, originsBuilt, FAKES_BIN, FAKE_BWRAP_BIN, UNTIL_FLOOR_MS } from './world.mjs';
 import { tempDir } from '../fakes/tmp.mjs';
 import { gate, settled, implement } from './steps.mjs';
+import { pathWith } from '../fakes/path.mjs';
 
 const ok = (summary) => ({ status: 'complete', summary, detail: '' });
 const schema = { type: 'object' };
@@ -25,7 +26,7 @@ function useFakeClaude({ script, log }, steps) {
   writeFileSync(log, '');
   process.env.FAKE_CLAUDE_SCRIPT = script;
   process.env.FAKE_CLAUDE_LOG = log;
-  if (!process.env.PATH.startsWith(FAKES_BIN)) process.env.PATH = `${FAKES_BIN}:${process.env.PATH}`;
+  if (!process.env.PATH.startsWith(FAKES_BIN)) process.env.PATH = pathWith(FAKES_BIN);
 }
 const cfg = { ...config, maxTurns: 1, sessionTimeoutMin: 1 };
 // Sessions get no ambient environment, so the fake's script and log go in like a target's env.
@@ -74,11 +75,12 @@ test('the stand-in bwrap runs the command in --chdir with only the --setenv vari
   process.env.FACTORY_SENTINEL_SECRET = 'leak';
   try {
     const r = await run(bwrap, ['--ro-bind', '/', '/', '--clearenv', '--setenv', 'A', 'x', '--setenv', 'PATH', process.env.PATH,
-      '--chdir', dir, '--', 'sh', '-c', 'echo "$A $(pwd) $FACTORY_SENTINEL_SECRET"']);
+      // As echo "$A $(pwd) $FACTORY_SENTINEL_SECRET", in node, which every system has.
+      '--chdir', dir, '--', 'node', '-e', "console.log([process.env.A, process.cwd(), process.env.FACTORY_SENTINEL_SECRET ?? ''].join(' '))"]);
     assert.equal(r.stdout, `x ${dir} \n`);
   } finally { delete process.env.FACTORY_SENTINEL_SECRET; }
   assert.equal((await run(bwrap, ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code, 0, 'passes the sandbox probe');
-  assert.equal((await run(bwrap, ['--', 'sh', '-c', 'exit 3'])).code, 3, 'keeps the exit code');
+  assert.equal((await run(bwrap, ['--', 'node', '-e', 'process.exit(3)'])).code, 3, 'keeps the exit code');
 });
 
 test('worlds with the same seed build one origin and each get their own copy of it', async () => {

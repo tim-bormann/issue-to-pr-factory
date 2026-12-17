@@ -1,19 +1,24 @@
 // A throwaway world for running the real factory: a local bare repo as origin,
 // a fake GitHub (fakes/gh.mjs) and a fake Claude (fakes/claude.mjs) first on PATH.
-import { mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, cpSync, statSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, cpSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import { tempDir } from '../fakes/tmp.mjs';
-import { acquireLock } from './fakes/lock.mjs';
+import { acquireLock, replaceFile } from './fakes/lock.mjs';
+import { pathWith } from '../fakes/path.mjs';
 import { config } from '../../config.mjs';
+import { envFor, killGroup } from '../../lib/exec.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const FAKES_BIN = join(HERE, 'fakes', 'bin');
 export const FAKE_BWRAP_BIN = join(HERE, 'fakes', 'bwrap-bin');
 // Inside an agent's own sandbox bwrap cannot start; the factory's check run, where it can, still uses the real one.
 const bwrapWorks = (() => { try { execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'], { stdio: 'ignore' }); return true; } catch { return false; } })();
-const BINS = bwrapWorks ? FAKES_BIN : `${FAKES_BIN}:${FAKE_BWRAP_BIN}`;
+const BINS = bwrapWorks ? FAKES_BIN : pathWith([FAKES_BIN], FAKE_BWRAP_BIN);
+// Windows gives a process started without a console of its own no Ctrl-C, and kill('SIGINT') there ends it
+// at once: the factory gets the interrupt as a message instead (factory.mjs).
+const WINDOWS = process.platform === 'win32';
 const FACTORY = join(HERE, '..', '..', 'factory.mjs');
 const OWNER = 'dennis-brutski';
 const ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
@@ -81,7 +86,8 @@ const SETUP = [['node', ['-e', "require('fs').mkdirSync('node_modules', { recurs
 // A home folder of its own hides ~/.gitconfig, so the git identity is passed on, the real one where there is one.
 const homeEnv = (home, env) => {
   const get = (k) => { try { return execFileSync('git', ['config', '--global', k], { encoding: 'utf8' }).trim(); } catch { return ''; } };
-  return { HOME: home, GIT_AUTHOR_NAME: env.GIT_AUTHOR_NAME || get('user.name') || 'Factory Test', GIT_AUTHOR_EMAIL: env.GIT_AUTHOR_EMAIL || get('user.email') || 'test@example.invalid' };
+  // USERPROFILE as well: on Windows the home folder is read from it.
+  return { HOME: home, ...(WINDOWS && { USERPROFILE: home }), GIT_AUTHOR_NAME: env.GIT_AUTHOR_NAME || get('user.name') || 'Factory Test', GIT_AUTHOR_EMAIL: env.GIT_AUTHOR_EMAIL || get('user.email') || 'test@example.invalid' };
 };
 
 // The factory makes its labels on GitHub at every start when they are missing; a world has them
@@ -114,7 +120,7 @@ export async function world({ seed = SEED, settings = {}, name = 'demo', labels 
     acquireLock(lock, LOCK_WAIT_MS);
     try {
       const s = readGh(); fn(s);
-      writeFileSync(`${ghState}.tmp`, JSON.stringify(s, null, 1)); renameSync(`${ghState}.tmp`, ghState);
+      replaceFile(ghState, JSON.stringify(s, null, 1));
     } finally { rmSync(lock, { force: true }); }
   };
   const now = () => new Date().toISOString();
@@ -172,10 +178,12 @@ export async function world({ seed = SEED, settings = {}, name = 'demo', labels 
       // output and the tests, which match plain text, would fail.
       const { NODE_TEST_CONTEXT, FORCE_COLOR, ...env } = process.env;
       if (running.size === 0) for (const lock of [`${ghState}.lock`, `${script}.lock`]) clearStaleLock(lock);
+      // envFor: on Windows the copy of the environment holds Path, which PATH replaces.
       const proc = spawn(process.execPath, [FACTORY, settingsFile, ...extraArgs], {
-        env: { ...env, PATH: `${BINS}:${env.PATH}`, FAKE_GH_STATE: ghState, FAKE_CLAUDE_SCRIPT: script, FAKE_CLAUDE_LOG: log,
-          CLAUDE_CONFIG_DIR: claudeConfig, FACTORY_PAGE_DIR: pageDir, ...(home && homeEnv(home, env)) },
-        stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+        env: envFor({ ...env, PATH: pathWith(BINS, process.env.PATH), FAKE_GH_STATE: ghState, FAKE_CLAUDE_SCRIPT: script, FAKE_CLAUDE_LOG: log,
+          CLAUDE_CONFIG_DIR: claudeConfig, FACTORY_PAGE_DIR: pageDir, ...(home && homeEnv(home, env)) }),
+        // The IPC channel on Windows comes after the three streams and changes none of them.
+        stdio: /** @type {['ignore', 'pipe', 'pipe']} */ (WINDOWS ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe']), detached: true, windowsHide: true,
       });
       let out = '';
       proc.stdout.on('data', (d) => { out += d; });
@@ -183,7 +191,8 @@ export async function world({ seed = SEED, settings = {}, name = 'demo', labels 
       running.add(proc); started = true;
       outputs.push(() => out);
       const exited = new Promise((resolve) => proc.on('exit', (code, sig) => { running.delete(proc); lastExit = code ?? sig; lastExitAt = Date.now(); resolve(code ?? sig); }));
-      return { proc, output: () => out, signal: (sig) => proc.kill(sig), exited };
+      const signal = (sig) => (WINDOWS && sig === 'SIGINT' ? proc.connected && proc.send('SIGINT') : proc.kill(sig));
+      return { proc, output: () => out, signal, exited };
     },
     async until(fn, ms = UNTIL_FLOOR_MS, what = 'condition') {
       const end = Date.now() + Math.max(ms, UNTIL_FLOOR_MS);
@@ -225,7 +234,7 @@ export async function world({ seed = SEED, settings = {}, name = 'demo', labels 
       }
     },
     close() {
-      for (const p of running) try { process.kill(-p.pid, 'SIGKILL'); } catch {}
+      for (const p of running) if (WINDOWS) killGroup(p); else try { process.kill(-p.pid, 'SIGKILL'); } catch {}
       rmSync(dir, { recursive: true, force: true });
     },
   };

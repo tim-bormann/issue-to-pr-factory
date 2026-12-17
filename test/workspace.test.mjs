@@ -8,14 +8,20 @@ import * as ws from '../lib/workspace.mjs';
 import { fakeWorkspace } from './fakes/workspace.mjs';
 import { FAKE_BWRAP_BIN } from './behavior/world.mjs';
 import { tempDir } from './fakes/tmp.mjs';
+import { pathWith } from './fakes/path.mjs';
+import { commitByIndex } from './fakes/index.mjs';
+import { BWRAP_ONLY, POSIX_MODES, WINDOWS } from './fakes/platform.mjs';
 
 const ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
+// What an agent does to a file git made. Git for Windows hides .git, and Windows refuses to open a hidden file
+// for writing anew, so the file is replaced.
+const rewrite = (file, text) => { rmSync(file); writeFileSync(file, text); };
 
 // The factory's git runs under bwrap. Inside an agent's own sandbox bwrap cannot start: the fake runs git unconfined there,
-// and the tests that prove the confinement skip.
-const bwrapWorks = (await run('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code === 0;
-if (!bwrapWorks) process.env.PATH = `${FAKE_BWRAP_BIN}:${process.env.PATH}`;
-const real = { skip: bwrapWorks ? false : 'bwrap probe failed on this machine' };
+// and the tests that prove the confinement skip. On Windows git runs unconfined (ADR 0013): no probe, no fake.
+const bwrapWorks = !WINDOWS && (await run('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code === 0;
+if (!WINDOWS && !bwrapWorks) process.env.PATH = pathWith(FAKE_BWRAP_BIN);
+const real = { skip: BWRAP_ONLY || (bwrapWorks ? false : 'bwrap probe failed on this machine') };
 
 describe('worktrees and branches', () => {
   const git = async (dir, ...args) => {
@@ -35,17 +41,17 @@ describe('worktrees and branches', () => {
     await run('git', ['init', '-q', '--bare', '-b', 'master', origin]);
     await run('git', ['init', '-q', '-b', 'master', seed]);
     writeFileSync(join(seed, 'a.txt'), 'one\n');
-    await run('mkdir', ['-p', join(seed, 'test/unit')]);
+    mkdirSync(join(seed, 'test/unit'), { recursive: true });
     writeFileSync(join(seed, 'test/unit/stats.test.js'), 'a long enough test file body to be detected as a rename\n'.repeat(5));
     await git(seed, 'add', '-A'); await git(seed, 'commit', '-q', '-m', 'init');
     await git(seed, 'remote', 'add', 'origin', origin); await git(seed, 'push', '-q', 'origin', 'master');
-    await run('mkdir', ['-p', root]);
+    mkdirSync(root, { recursive: true });
     await ws.ensureClone(root, origin);
   });
 
   test('paths are derived from the issue number', () => {
     const p = ws.paths('/f', 7);
-    assert.deepEqual(p, { clone: '/f/repo', worktree: '/f/worktrees/issue-7', logs: '/f/logs/issue-7', branch: 'factory/issue-7' });
+    assert.deepEqual(p, { clone: join('/f', 'repo'), worktree: join('/f', 'worktrees', 'issue-7'), logs: join('/f', 'logs', 'issue-7'), branch: 'factory/issue-7' });
   });
   test('ensureClone is idempotent and fetches', async () => {
     await commitFile(seed, 'later.txt'); await git(seed, 'push', '-q', 'origin', 'master');
@@ -78,8 +84,9 @@ describe('worktrees and branches', () => {
   });
   test('againstBase changes gives file names as they are, not quoted as git prints them', async () => {
     const { dir } = await ws.ensureWorktree(root, 7, 'master');
-    await commitFile(dir, 'cié.txt'); await git(dir, 'mv', 'cié.txt', 'a"b.txt'); await git(dir, 'commit', '-q', '-m', 'mv');
-    await commitFile(dir, 'tab\there.txt');
+    // Through the index: Windows holds neither name on disk.
+    await commitFile(dir, 'cié.txt'); await commitByIndex(dir, { 'a"b.txt': 'cié.txt' }, 'mv', ['cié.txt']);
+    await commitByIndex(dir, { 'tab\there.txt': 'tab\there.txt' }, 'add tab\there.txt');
     assert.deepEqual(await (await ws.againstBase(dir, 'master')).changes(), [{ status: 'A', path: 'a"b.txt' }, { status: 'A', path: 'tab\there.txt' }]);
   });
   test('againstBase patches holds every commit, also what a later commit removed', async () => {
@@ -226,7 +233,7 @@ describe('worktrees and branches', () => {
   test('a tampered .git link is refused', async () => {
     const { dir } = await ws.ensureWorktree(root, 7, 'master');
     await ws.checkGitLink(root, 7);
-    writeFileSync(join(dir, '.git'), 'gitdir: ./.x\n');
+    rewrite(join(dir, '.git'), 'gitdir: ./.x\n');
     await assert.rejects(ws.checkGitLink(root, 7), /\.git link .* was changed/);
     await assert.rejects(ws.ensureWorktree(root, 7, 'master'), /\.git link .* was changed/);
   });
@@ -263,7 +270,10 @@ describe('worktrees and branches', () => {
   test('ensureClone fails on a URL that does not exist', async () => {
     const fresh = tempDir('factory-ws-');
     const missing = join(fresh, 'missing.git');
-    await assert.rejects(ws.ensureClone(join(fresh, 'factory'), missing), { message: `git clone failed: fatal: repository '${missing}' does not exist` });
+    // Git for Windows says it in its own words, and adds lines about access rights.
+    await assert.rejects(ws.ensureClone(join(fresh, 'factory'), missing), WINDOWS
+      ? (/** @type {Error} */ e) => e.message.startsWith(`git clone failed: fatal: '${missing}' does not appear to be a git repository\n`)
+      : { message: `git clone failed: fatal: repository '${missing}' does not exist` });
   });
   test('mergeBase fails, not conflicts, when the base branch is not on origin', async () => {
     const { dir } = await ws.ensureWorktree(root, 7, 'master');
@@ -404,7 +414,7 @@ describe('moved base ref', () => {
     writeFileSync(join(seed, 'a.txt'), 'one\n');
     await git(seed, 'add', '-A'); await git(seed, 'commit', '-q', '-m', 'init');
     await git(seed, 'remote', 'add', 'origin', origin); await git(seed, 'push', '-q', 'origin', 'master');
-    await run('mkdir', ['-p', root]);
+    mkdirSync(root, { recursive: true });
     await ws.ensureClone(root, origin);
   });
 
@@ -493,7 +503,7 @@ describe('diff', () => {
     writeFileSync(join(seed, 'a.txt'), 'one\n');
     await git(seed, 'add', '-A'); await git(seed, 'commit', '-q', '-m', 'init');
     await git(seed, 'remote', 'add', 'origin', origin); await git(seed, 'push', '-q', 'origin', 'master');
-    await run('mkdir', ['-p', root]);
+    mkdirSync(root, { recursive: true });
     await ws.ensureClone(root, origin);
   });
 
@@ -612,7 +622,7 @@ describe('handle guard', () => {
     writeFileSync(join(seed, 'a.txt'), 'one\n');
     await git(seed, 'add', '-A'); await git(seed, 'commit', '-q', '-m', 'init');
     await git(seed, 'remote', 'add', 'origin', origin); await git(seed, 'push', '-q', 'origin', 'master');
-    await run('mkdir', ['-p', root]);
+    mkdirSync(root, { recursive: true });
     await ws.ensureClone(root, origin);
   });
 
@@ -674,7 +684,7 @@ describe('handle guard', () => {
   test('a changed .git link stops git in that worktree', async () => {
     const h = handle();
     const { dir } = await h.ensureWorktree(7);
-    writeFileSync(join(dir, '.git'), 'gitdir: /tmp/elsewhere\n');
+    rewrite(join(dir, '.git'), 'gitdir: /tmp/elsewhere\n');
     await assert.rejects(() => h.headInfo(dir), /\.git link/);
     await assert.rejects(() => h.removeWorktree(7), /\.git link/);
   });
@@ -769,7 +779,7 @@ describe('parallel runs', () => {
     writeFileSync(join(seed, 'a.txt'), 'one\n');
     await git(seed, 'add', '-A'); await git(seed, 'commit', '-q', '-m', 'init');
     await git(seed, 'remote', 'add', 'origin', origin); await git(seed, 'push', '-q', 'origin', 'master');
-    await run('mkdir', ['-p', root]);
+    mkdirSync(root, { recursive: true });
     await ws.ensureClone(root, origin);
   });
 
@@ -792,13 +802,13 @@ describe('git error messages', () => {
     const base = tempDir('factory-hint-');
     const bin = join(base, 'bin'), root = join(base, 'factory');
     mkdirSync(bin);
-    writeFileSync(join(bin, 'git'), "#!/bin/sh\nprintf 'hint: a\\nhint: b\\nfatal: real reason\\n' >&2\nexit 1\n");
+    writeFileSync(join(bin, 'git'), "#!/usr/bin/env node\nprocess.stderr.write('hint: a\\nhint: b\\nfatal: real reason\\n');\nprocess.exit(1);\n");
     chmodSync(join(bin, 'git'), 0o755);
     mkdirSync(join(root, 'upstream.git'), { recursive: true });
     writeFileSync(join(root, 'upstream.git', 'HEAD'), 'ref: refs/heads/master\n');
     mkdirSync(join(root, 'repo', '.git'), { recursive: true });
     const path = process.env.PATH;
-    process.env.PATH = `${bin}:${path}`;
+    process.env.PATH = pathWith(bin, path);
     try {
       await assert.rejects(() => ws.ensureClone(root, 'unused'), (/** @type {Error} */ e) => e.message.includes('fatal: real reason') && !e.message.includes('hint:'));
     } finally { process.env.PATH = path; }
@@ -904,7 +914,8 @@ describe('git config changed during a run', () => {
 
   test('that clone sits next to the agents\' clone, outside it and outside the worktrees', () => {
     assert.ok(existsSync(join(root, 'upstream.git', 'HEAD')));
-    assert.equal((readFileSync(join(root, 'upstream.git', 'config'), 'utf8').match(/url = (.*)/) ?? [])[1], origin);
+    // A backslash, as in a Windows path, is written doubled in git's config file.
+    assert.equal((readFileSync(join(root, 'upstream.git', 'config'), 'utf8').match(/url = (.*)/) ?? [])[1]?.replaceAll('\\\\', '\\'), origin);
   });
 
   test('a base the agents\' clone never fetched is read from the factory\'s clone', async () => {
@@ -1058,13 +1069,13 @@ describe('throwaway copy', () => {
     chmodSync(dir, 0o755);
     const seen = await ws.inCopy(dir, async (copy) => ({ parent: dirname(copy), mode: statSync(copies).mode & 0o777 }), copies);
     assert.equal(seen.parent, copies);
-    assert.equal(seen.mode, 0o700);
+    if (POSIX_MODES) assert.equal(seen.mode, 0o700);
   });
   test('an existing copies folder that others can read is closed again', async () => {
     mkdirSync(copies, { mode: 0o755 });
     chmodSync(copies, 0o755);
     const mode = await ws.inCopy(worktree(), async () => statSync(copies).mode & 0o777, copies);
-    assert.equal(mode, 0o700);
+    if (POSIX_MODES) assert.equal(mode, 0o700);
   });
   test('removeLeftoverCopies deletes the copies a killed factory left, and nothing else', async () => {
     mkdirSync(join(copies, 'factory-copy-old', 'node_modules', '.cache', 'x'), { recursive: true });

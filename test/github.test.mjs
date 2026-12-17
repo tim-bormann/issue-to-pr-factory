@@ -56,7 +56,7 @@ test('run captures stdout and stderr', async () => {
   assert.equal(r.stdout.trim(), 'out'); assert.equal(r.stderr.trim(), 'err');
 });
 test('run passes input on stdin', async () =>
-  assert.equal((await run('cat', [], { input: 'hello' })).stdout, 'hello'));
+  assert.equal((await run('node', ['-e', 'process.stdin.pipe(process.stdout)'], { input: 'hello' })).stdout, 'hello')); // as cat; Windows has none
 test('run kills on timeout', async () => {
   const r = await run('node', ['-e', 'setTimeout(()=>{}, 60000)'], { timeoutMs: 200 });
   assert.equal(r.timedOut, true);

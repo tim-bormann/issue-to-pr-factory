@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { buildArgs, interpret, agentSettings, stepOf } from '../lib/agent.mjs';
 import { config } from '../config.mjs';
 import scorePad from './fixtures/web-app-target.mjs';
 import { stopLabel } from '../stats.mjs';
 import { stopped } from '../lib/comments.mjs';
 import { tempDir } from './fakes/tmp.mjs';
+import { pathWith } from './fakes/path.mjs';
 
 const base = { schema: { type: 'object' }, settings: { sandbox: { enabled: true } }, maxTurns: 150, model: null, readOnly: false };
 const result = (o = {}) => ({
@@ -68,7 +70,7 @@ test('agentSettings scopes file tools to the worktree by absolute path', () => {
     ['Read(//f/worktrees/issue-7/**)', 'Edit(//f/worktrees/issue-7/**)', 'Write(//f/worktrees/issue-7/**)']);
 });
 test('agentSettings fails closed, blocks the network and unsandboxed commands', () => {
-  const s = agentSettings('/f/worktrees/issue-7').sandbox;
+  const s = agentSettings('/f/worktrees/issue-7', {}, 'linux').sandbox;
   assert.equal(s.enabled, true); assert.equal(s.failIfUnavailable, true);
   assert.equal(s.allowUnsandboxedCommands, false);
   assert.deepEqual(s.network.allowedDomains, []);
@@ -79,13 +81,13 @@ test('agentSettings denies push and gh, and switches attribution off', () => {
   assert.deepEqual(s.attribution, { commit: '', pr: '' });
 });
 test('agentSettings lets the sandbox read node and the Playwright browsers, nothing else at home', () => {
-  const fs = agentSettings('/f/worktrees/issue-7', { ...config, ...scorePad }).sandbox.filesystem;
+  const fs = agentSettings('/f/worktrees/issue-7', { ...config, ...scorePad }, 'linux').sandbox.filesystem;
   assert.deepEqual(fs.denyRead, ['~']);
   assert.ok(fs.allowRead.includes('~/.nvm') && fs.allowRead.includes('~/.cache/ms-playwright'));
   assert.equal(fs.allowRead.length, 3);
 });
 test('agentSettings adds the runtime and target read folders', () => {
-  const fs = agentSettings('/w', { runtimeRead: ['~/.sdkman'], sandboxRead: ['~/.gradle'] }).sandbox.filesystem;
+  const fs = agentSettings('/w', { runtimeRead: ['~/.sdkman'], sandboxRead: ['~/.gradle'] }, 'linux').sandbox.filesystem;
   assert.ok(fs.allowRead.includes('~/.sdkman') && fs.allowRead.includes('~/.gradle'));
 });
 
@@ -94,11 +96,21 @@ test('agentSettings lets the session read its own run folder, not the factory fo
   const { fileURLToPath } = await import('node:url');
   const { dirname, join } = await import('node:path');
   const factoryRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
-  const withRunDir = agentSettings('/f/runs/a/worktrees/issue-1', { ...config, runDir: '/f/runs/a' }).sandbox.filesystem.allowRead;
+  const withRunDir = agentSettings('/f/runs/a/worktrees/issue-1', { ...config, runDir: '/f/runs/a' }, 'linux').sandbox.filesystem.allowRead;
   assert.ok(withRunDir.includes('/f/runs/a'));
   assert.ok(!withRunDir.includes(factoryRoot) && !withRunDir.includes('/f/runs/b'));
-  const without = agentSettings('/w/issue-1', { ...config }).sandbox.filesystem.allowRead;
+  const without = agentSettings('/w/issue-1', { ...config }, 'linux').sandbox.filesystem.allowRead;
   assert.ok(without.includes('/w/issue-1') && !without.includes(factoryRoot), 'without a run folder, only the worktree');
+});
+
+// On Windows Claude Code's sandbox does not start, and the factory's own account is the boundary (ADR 0013).
+test('on Windows agentSettings asks for no sandbox, keeps the rules, and writes their paths as Claude Code matches them', () => {
+  const s = agentSettings('C:\\runs\\a\\worktrees\\issue-1', { ...config, runDir: 'C:\\runs\\a', skillsDir: 'D:\\factory\\skills' }, 'win32');
+  assert.equal(s.sandbox, undefined);
+  assert.deepEqual(s.permissions.allow.filter((r) => /^(Read|Edit|Write)/.test(r)),
+    ['Read(//c/runs/a/worktrees/issue-1/**)', 'Edit(//c/runs/a/worktrees/issue-1/**)', 'Write(//c/runs/a/worktrees/issue-1/**)', 'Read(//d/factory/skills/**)']);
+  assert.deepEqual(s.permissions.deny, agentSettings('/w', {}, 'linux').permissions.deny);
+  assert.deepEqual(s.attribution, { commit: '', pr: '' });
 });
 
 // A session gets an allowlist of the factory's environment: no tokens, keys or agent sockets.
@@ -113,13 +125,15 @@ process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify
 `);
   chmodSync(join(bin, 'claude'), 0o755);
   const saved = { ...process.env };
-  Object.assign(process.env, { PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: 'secret', SSH_AUTH_SOCK: '/x', ANTHROPIC_API_KEY: 'key', AWS_SECRET_ACCESS_KEY: 'aws' });
+  Object.assign(process.env, { PATH: pathWith(bin), GH_TOKEN: 'secret', SSH_AUTH_SOCK: '/x', ANTHROPIC_API_KEY: 'key', AWS_SECRET_ACCESS_KEY: 'aws' });
   try {
     const r = await runAgent({ cwd: bin, prompt: 'p', schema: { type: 'object' }, cfg: { ...config, env: { MY_VAR: 'v' } }, port: 4201 });
     assert.equal(r.ok, true, r.reason);
     const env = JSON.parse(readFileSync(dump, 'utf8'));
     for (const k of ['GH_TOKEN', 'SSH_AUTH_SOCK', 'ANTHROPIC_API_KEY', 'AWS_SECRET_ACCESS_KEY']) assert.equal(env[k], undefined, k);
-    for (const k of ['PATH', 'HOME', 'GIT_AUTHOR_NAME', 'CLAUDE_CODE_DISABLE_CRON']) assert.ok(env[k], k);
+    // On Windows the home folder is USERPROFILE, and claude needs SystemRoot to start.
+    const home = process.platform === 'win32' ? ['USERPROFILE', 'SystemRoot'] : ['HOME'];
+    for (const k of ['PATH', ...home, 'GIT_AUTHOR_NAME', 'CLAUDE_CODE_DISABLE_CRON']) assert.ok(env[k], k);
     assert.equal(env.MY_VAR, 'v'); assert.equal(env.CI, '1');
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
@@ -134,7 +148,7 @@ test('buildArgs loads the skills plugin when given, before --disallowedTools', (
   assert.ok(!buildArgs(base).includes('--plugin-dir'));
 });
 test('agentSettings lets agents read the skills, never write them', () => {
-  const s = agentSettings('/r/worktrees/issue-1', { ...config, runDir: '/r', skillsDir: '/f/skills' });
+  const s = agentSettings('/r/worktrees/issue-1', { ...config, runDir: '/r', skillsDir: '/f/skills' }, 'linux');
   assert.ok(s.permissions.allow.includes('Read(//f/skills/**)'));
   assert.ok(!s.permissions.allow.some((p) => /^(Edit|Write)\(\/\/f\/skills/.test(p)));
   assert.ok(s.sandbox.filesystem.allowRead.includes('/f/skills'));
@@ -199,7 +213,7 @@ process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify
 `);
   chmodSync(join(bin, 'claude'), 0o755);
   const saved = process.env.PATH;
-  process.env.PATH = `${bin}:${saved}`;
+  process.env.PATH = pathWith(bin, saved);
   try {
     const r = await runAgent({ cwd: bin, prompt: 'p', schema: { type: 'object' }, cfg: config, port: 4201 });
     assert.equal(r.ok, true, r.reason);
@@ -220,7 +234,7 @@ process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify
 `);
   chmodSync(join(bin, 'claude'), 0o755);
   const saved = process.env.PATH;
-  process.env.PATH = `${bin}:${saved}`;
+  process.env.PATH = pathWith(bin, saved);
   try {
     const r = await runAgent({ cwd: bin, prompt: 'p', schema: { type: 'object' }, cfg, port: 4201, session });
     assert.equal(r.ok, true, r.reason);
@@ -282,11 +296,12 @@ test('stepOf maps the stream to steps, paths relative to the worktree', () => {
   assert.equal(stepOf(init, w), '🧠 thinking');
   assert.equal(stepOf(toolResult, w), '🧠 thinking');
   assert.equal(stepOf(toolUse('Bash', { command: 'npm test\nnpm run lint', description: 'x' }), w), '⚙ npm test');
-  assert.equal(stepOf(toolUse('Read', { file_path: `${w}/lib/a.mjs` }), w), '📖 lib/a.mjs');
+  // As the system writes a relative path: lib\a.mjs on Windows.
+  assert.equal(stepOf(toolUse('Read', { file_path: `${w}/lib/a.mjs` }), w), `📖 ${join('lib', 'a.mjs')}`);
   assert.equal(stepOf(toolUse('Read', { file_path: '/etc/hosts' }), w), '📖 /etc/hosts');
   assert.equal(stepOf(toolUse('Grep', { pattern: 'runAgent', path: w }), w), '📖 runAgent');
   assert.equal(stepOf(toolUse('Glob', { pattern: 'test/**/*.mjs' }), w), '📖 test/**/*.mjs');
-  assert.equal(stepOf(toolUse('Edit', { file_path: `${w}/lib/stages.mjs` }), w), '✏ lib/stages.mjs');
+  assert.equal(stepOf(toolUse('Edit', { file_path: `${w}/lib/stages.mjs` }), w), `✏ ${join('lib', 'stages.mjs')}`);
   assert.equal(stepOf(toolUse('Write', { file_path: `${w}/new.mjs` }), w), '✏ new.mjs');
   assert.equal(stepOf(toolUse('NotebookEdit', { notebook_path: `${w}/n.ipynb` }), w), '✏ n.ipynb');
   assert.equal(stepOf(toolUse('Skill', { skill: 'x' }), w), '🔧 Skill');
@@ -325,7 +340,7 @@ process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(${JSO
 `);
   chmodSync(join(bin, 'claude'), 0o755);
   const saved = process.env.PATH;
-  process.env.PATH = `${bin}:${saved}`;
+  process.env.PATH = pathWith(bin, saved);
   try {
     const steps = [];
     const r = await runAgent({ cwd: bin, prompt: 'p', schema: { type: 'object' }, cfg: config, port: 4201, logFile, onStep: (s) => steps.push(s) });
@@ -347,7 +362,7 @@ process.stdin.resume(); process.stdin.on('end', () => { console.log(${JSON.strin
 `);
   chmodSync(join(bin, 'claude'), 0o755);
   const saved = process.env.PATH;
-  process.env.PATH = `${bin}:${saved}`;
+  process.env.PATH = pathWith(bin, saved);
   try {
     const ac = new AbortController();
     const r = await runAgent({ cwd: bin, prompt: 'p', schema: { type: 'object' }, cfg: config, port: 4201, signal: ac.signal, onStep: () => ac.abort() });
@@ -365,7 +380,7 @@ async function withFakeClaude(prefix, script, fn) {
   writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node\n${script}\n`);
   chmodSync(join(bin, 'claude'), 0o755);
   const saved = { ...process.env };
-  process.env.PATH = `${bin}:${process.env.PATH}`;
+  process.env.PATH = pathWith(bin);
   try { return await fn(bin); } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);
@@ -472,7 +487,7 @@ process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify
 `);
   chmodSync(join(bin, 'claude'), 0o755);
   const saved = process.env.PATH;
-  process.env.PATH = `${bin}:${saved}`;
+  process.env.PATH = pathWith(bin, saved);
   try {
     const r = await runAgent({ cwd: bin, prompt: 'p', schema: { type: 'object' }, cfg: config, port: 4201 });
     assert.equal(r.ok, true, r.reason);

@@ -8,6 +8,7 @@ import { config } from '../../config.mjs';
 import { run } from '../../lib/exec.mjs';
 import * as gh from '../../lib/github.mjs';
 import { tempDir } from '../fakes/tmp.mjs';
+import { pathWith } from '../fakes/path.mjs';
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), 'fakes', 'bin');
 const cfg = { ...config, repo: 'dennis-brutski/demo', baseBranch: 'master' };
@@ -28,7 +29,7 @@ describe('gh commands', () => {
         labels: ['agent:implement'], labelEvents: [{ label: 'agent:implement', actor: 'dennis-brutski', at: T }], comments: [] }],
     });
     process.env.FAKE_GH_STATE = stateFile;
-    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = pathWith(BIN);
   });
 
   test('listCandidates sees a labelled open issue and its label event', async () => {
@@ -271,7 +272,7 @@ describe('pages', () => {
     for (let n = 121; n <= 175; n++) items.push(issue(n, 'pr'));
     writeFileSync(stateFile, JSON.stringify({ login: 'dennis-brutski', nextNumber: 176, calls: [], items }));
     process.env.FAKE_GH_STATE = stateFile;
-    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = pathWith(BIN);
   });
 
   test('listCandidates pages through more than 50 issues and pull requests', async () => {
@@ -315,7 +316,7 @@ describe('all pull requests', () => {
       pr(4, 'OPEN', { headRepo: null, body: null }),
     ] }));
     process.env.FAKE_GH_STATE = stateFile;
-    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = pathWith(BIN);
   });
 
   test('listAllPullRequests returns every pull request, open or closed, with its head, outcome, merge time, title and body', async () => {
@@ -358,7 +359,7 @@ describe('open issues', () => {
     writeFileSync(stateFile, JSON.stringify({ login: 'dennis-brutski', nextNumber: 6, calls: [],
       items: [it(1, 'issue', 'OPEN'), it(2, 'issue', 'CLOSED'), it(3, 'pr', 'OPEN'), it(4, 'issue', 'OPEN'), it(5, 'pr', 'MERGED')] }));
     process.env.FAKE_GH_STATE = stateFile;
-    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = pathWith(BIN);
   });
 
   test('openIssueNumbers returns the open issues, labelled or not, and no pull requests, in one read', async () => {
@@ -386,7 +387,7 @@ describe('merged pull requests', () => {
       pr(4, 'OPEN'), pr(5, 'CLOSED'), ...many,
     ] }));
     process.env.FAKE_GH_STATE = stateFile;
-    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = pathWith(BIN);
   });
 
   test('listMergedPullRequests returns the 20 newest merged pull requests with head, merge commit, time and comments, in one read', async () => {
@@ -418,7 +419,7 @@ describe('closed items with a label', () => {
       items: [it(1, 'issue', 'CLOSED', ['agent:needs-human']), it(2, 'issue', 'OPEN', ['agent:needs-human']), it(3, 'pr', 'MERGED', ['agent:needs-human', 'bug']),
         it(4, 'pr', 'CLOSED', ['agent:needs-human']), it(5, 'issue', 'CLOSED', ['bug']), it(6, 'pr', 'OPEN', ['agent:needs-human'])] }));
     process.env.FAKE_GH_STATE = stateFile;
-    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = pathWith(BIN);
   });
 
   test('closedWithLabel returns the closed issues and pull requests with the label, newest first, in one read of the first page', async () => {
@@ -442,7 +443,7 @@ describe('label events', () => {
         it(3, 'pr', [], []),
       ] }));
     process.env.FAKE_GH_STATE = stateFile;
-    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = pathWith(BIN);
   });
 
   test('listLabelEvents returns when needs-human was added and removed on each item, and no other label', async () => {
@@ -481,7 +482,7 @@ describe('issue titles', () => {
     writeFileSync(stateFile, JSON.stringify({ login: 'dennis-brutski', nextNumber: 5, calls: [],
       items: [it(1, 'issue', 'OPEN', 'Fix a'), it(2, 'issue', 'CLOSED', 'Old one'), it(3, 'pr', 'OPEN', 'A pull request'), it(4, 'issue', 'OPEN', 'Fix b')] }));
     process.env.FAKE_GH_STATE = stateFile;
-    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = pathWith(BIN);
   });
 
   test('listIssueTitles returns every issue, open or closed, with its title, and no pull requests', async () => {
@@ -514,7 +515,7 @@ describe("one item's history", () => {
           labelEvents: [{ label: 'agent:needs-human', actor: 'dennis-brutski', at: T }] }),
       ] }));
     process.env.FAKE_GH_STATE = stateFile;
-    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = pathWith(BIN);
   });
 
   test('listIssueComments returns the comments of one issue or pull request with its number, not review comments', async () => {

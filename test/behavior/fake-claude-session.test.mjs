@@ -11,6 +11,7 @@ import { config } from '../../config.mjs';
 import { FAKES_BIN } from './world.mjs';
 import { sessionOf } from './fakes/session.mjs';
 import { tempDir } from '../fakes/tmp.mjs';
+import { pathWith } from '../fakes/path.mjs';
 
 const SESSIONS = ['gate', 'implement', 'review', 'fix', 'rework', 'merge', 'explore'];
 const vars = { number: 7, branch: 'factory/issue-7', base: 'main', title: 'T', body: 'B', comments: 'C', findings: 'F', baseSha: 'b'.repeat(40) };
@@ -42,7 +43,7 @@ test('a reworded prompt runs through the fake claude', async () => {
   const output = { verdict: 'clean', findings: [] };
   writeFileSync(script, JSON.stringify({ 9: [{ session: 'review', output }] }));
   writeFileSync(log, '');
-  if (!process.env.PATH.startsWith(FAKES_BIN)) process.env.PATH = `${FAKES_BIN}:${process.env.PATH}`;
+  if (!process.env.PATH.startsWith(FAKES_BIN)) process.env.PATH = pathWith(FAKES_BIN);
   const prompt = reword(renderPrompt('review', { ...vars, number: 9, branch: 'factory/issue-9' }));
   const cfg = { ...config, maxTurns: 1, sessionTimeoutMin: 1 };
   const r = await runAgent({ cwd: dir, prompt, schema: { type: 'object' }, cfg, env: { FAKE_CLAUDE_SCRIPT: script, FAKE_CLAUDE_LOG: log } });
@@ -60,7 +61,7 @@ test('the fake writes a stream like the real CLI: its steps reach onStep and the
   const output = { verdict: 'clean', findings: [] };
   writeFileSync(script, JSON.stringify({ 9: [{ session: 'review', output, commands: ['npm test', 'npm run lint'] }] }));
   writeFileSync(log, '');
-  if (!process.env.PATH.startsWith(FAKES_BIN)) process.env.PATH = `${FAKES_BIN}:${process.env.PATH}`;
+  if (!process.env.PATH.startsWith(FAKES_BIN)) process.env.PATH = pathWith(FAKES_BIN);
   const steps = [];
   const cfg = { ...config, maxTurns: 1, sessionTimeoutMin: 1 };
   const r = await runAgent({ cwd: dir, prompt: renderPrompt('review', { ...vars, number: 9 }), schema: { type: 'object' }, cfg, logFile,

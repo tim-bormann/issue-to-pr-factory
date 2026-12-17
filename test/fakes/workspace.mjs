@@ -4,6 +4,7 @@
 // method names equal to the real handle's.
 // shortcut: fixed answers, not a model of the branch; grow one if tests keep faking state by hand.
 import { paths } from '../../lib/workspace.mjs';
+import { FAKE_ROOT } from './root.mjs';
 
 export const BASE = 'b'.repeat(40);
 
@@ -20,7 +21,7 @@ export function fakeView(over = {}, sha = BASE) {
   };
 }
 
-export function fakeWorkspace(over = {}, root = '/f') {
+export function fakeWorkspace(over = {}, root = FAKE_ROOT) {
   return {
     paths: (n) => paths(root, n),
     checkClone: async () => {},

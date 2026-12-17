@@ -1,8 +1,8 @@
 // A fake `gh` for behaviour tests. It knows exactly the commands lib/github.mjs
 // uses and keeps the "GitHub" state in the JSON file named by FAKE_GH_STATE.
 // Anything else fails loudly, so a new gh call in the factory breaks the tests.
-import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
-import { acquireLock } from './lock.mjs';
+import { readFileSync, rmSync } from 'node:fs';
+import { acquireLock, replaceFile } from './lock.mjs';
 import { PULLS_JQ, COMMENTS_JQ } from '../../../lib/github.mjs';
 import { OPEN_ISSUES_JQ } from '../../../lib/github.mjs';
 import { labelEventsJq } from '../../../lib/github.mjs';
@@ -205,8 +205,7 @@ try {
     out = JSON.stringify(s.items.filter((i) => i.kind === 'issue').sort((a, b) => b.number - a.number).slice(0, limit).map((i) => ({ number: i.number, title: i.title })));
   } else unsupported();
 
-  writeFileSync(`${file}.tmp`, JSON.stringify(s, null, 1));
-  renameSync(`${file}.tmp`, file); // readers never see a half-written file
+  replaceFile(file, JSON.stringify(s, null, 1)); // readers never see a half-written file
 } finally { rmSync(lockFile, { force: true }); }
 if (delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
 if (out) process.stdout.write(`${out}\n`);

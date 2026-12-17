@@ -1,6 +1,7 @@
 // One rule for issue number ↔ branch ↔ worktree folder, used by every module.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { branchFor, issueOfBranch, worktreeFor, issueOfWorktree, issueOf } from '../lib/names.mjs';
 import { paths } from '../lib/workspace.mjs';
 import { classify } from '../lib/eligibility.mjs';
@@ -27,7 +28,7 @@ test('an item maps to its issue: a pull request through its branch', () => {
 test('workspace paths use the same names', () => {
   const p = paths('/r', 7);
   assert.equal(p.branch, branchFor(7));
-  assert.ok(p.worktree.endsWith(`/worktrees/${worktreeFor(7)}`));
+  assert.ok(p.worktree.endsWith(join('/', 'worktrees', worktreeFor(7))), p.worktree);
 });
 
 test('branchPattern is gone from the settings, and pull requests are still recognised', () => {
