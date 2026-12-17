@@ -26,6 +26,19 @@ jobs:
         run: |
           npm test 2>&1 | tee test-output.txt
           echo "branches=$(awk -F'|' '/^ℹ all files +\|/ { gsub(/ /, "", $3); print $3; exit }' test-output.txt)" >> "$GITHUB_OUTPUT"
+  # The same suite natively on Windows (docs/adr/0013). Lint, typecheck and coverage's badge stay with the Linux job.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf false # Git for Windows would check out CRLF, and the tests compare bytes
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: git config --global user.name CI && git config --global user.email ci@example.invalid # the factory needs a git identity
+      - run: npm ci --ignore-scripts
+      - run: npm test
   # The cockpit page (web/, docs/adr/0011): its own packages and checks.
   web:
     runs-on: ubuntu-latest
