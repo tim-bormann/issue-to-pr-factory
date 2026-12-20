@@ -1,6 +1,6 @@
 # 14. On Windows the factory's own account is the boundary
 
-Date: 2026-12-17 · Status: accepted · Numbered 0013 in this fork until upstream took 0012 and private sources moved to 0013
+Date: 2026-12-17 · Status: superseded by [ADR 0015](0015-on-windows-each-run-is-confined-in-its-own-container.md) · Numbered 0013 in this fork until upstream took 0012 and private sources moved to 0013
 
 ## Context
 
