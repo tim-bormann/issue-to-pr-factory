@@ -6,7 +6,7 @@ Date: 2026-12-20 · Status: proposed · Supersedes [ADR 0014](0014-on-windows-th
 
 ADR 0014 made the factory's own Windows account the boundary, because Windows has no `bwrap` and Claude Code's Bash sandbox does not run there. A review of that port found what it gave up: nothing confines one run from another, every agent can read the factory's logins (the bot's gh folder, the owner's, the Claude login), and setup, checks and agents can reach any host. On Linux each of these is closed per run (ADR 0005, 0008, 0009, and Claude Code's sandbox in `lib/agent.mjs`).
 
-Microsoft Execution Containers (MXC, `@microsoft/mxc-sdk`, MIT, version 1.0) confine one Windows process tree without admin rights: the AppContainer-based `processcontainer` backend. A spike on 2026-12-20 checked every guarantee below against an unconfined control, as the user and as the factory's standard account. Results and setup details: `docs/superpowers/specs/2026-12-20-windows-containers-design.md`.
+Microsoft Execution Containers (MXC, `@microsoft/mxc-sdk`, MIT, version 1.0) confine one Windows process tree without admin rights: the AppContainer-based `processcontainer` backend. A spike on 2026-12-20 checked every guarantee below against an unconfined control, as the user and as the factory's standard account. The design and the spike's results are in `docs/superpowers/specs/2026-12-20-windows-containers-design.md`.
 
 ## Decision
 

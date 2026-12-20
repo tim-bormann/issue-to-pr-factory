@@ -10,7 +10,7 @@ read the factory's logins, and setup, checks and agents reach any host. On Linux
 
 Microsoft Execution Containers (MXC) close them on Windows, per run, without admin rights. A spike on 2026-12-20 ran
 each guarantee below once unconfined (the control) and once in a container, as the user and as the factory's
-standard account. Every one held. The spike and its numbers are in process-form, `docs/research/windows-factory.md`.
+standard account. Every one held (see *What the spike found*).
 
 **Success:** on Windows, every run of unreviewed code is as confined as on Linux, and in some ways more (the agent's
 file tools too); each guarantee is a test that fails when the container is taken away.
@@ -49,6 +49,30 @@ file tools too); each guarantee is a test that fails when the container is taken
   takes a wrapper only for Git Bash (`CLAUDE_CODE_GIT_BASH_PATH`, a file named `bash.exe`); the PowerShell tool's
   path cannot be set. Git Bash cannot run in a container before Git for Windows 2.98. Dropped.
 - **C. The account alone (today).** No isolation between runs, logins readable, network open. Replaced.
+
+## What the spike found
+
+MXC SDK `@microsoft/mxc-sdk` 1.2.0, Claude Code 2.1.353, PowerShell 7, Git 2.53, Windows 11 build 26300. Each claim
+once unconfined (the control), once confined; a claim counts only where the control succeeded.
+
+| Claim | Control | In a container |
+|---|---|---|
+| PowerShell runs `git` and `node` by name | yes | yes (with `PATHEXT`; without it, no) |
+| Read or list a file in the home folder | read | refused |
+| Write in the granted folder / outside it | written / written | written / refused |
+| Reach a host directly | `200` | no name resolution |
+| A grandchild (`node`) reads the home folder | read | refused (`EPERM`) |
+| See a variable of the parent's environment | seen | not seen |
+| `git init`, `add`, `commit` in the granted folder | works | works |
+| `claude.exe` starts, from a read-only folder | yes | yes |
+| Through the proxy in its own container: `api.anthropic.com` / another host | — | reached / refused by the proxy |
+| Bypassing the proxy / the host's loopback (where the cockpit listens) | — | refused at the socket / refused at the socket |
+| Three runs at once read or write each other's folders | read, written | refused, refused |
+| The same probes as the factory's standard account (started with `-Credential`) | as above | as above |
+
+A real logged-in `claude -p` in a container, Bash disallowed, ran the probes through its PowerShell tool (all
+refused), committed with git, and wrote and edited a file in its worktree: 4 turns, 11 s. The proxy let through only
+`api.anthropic.com` and refused Claude Code's telemetry host. Its token appeared in no saved output.
 
 ## Design
 
