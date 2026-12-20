@@ -28,17 +28,27 @@ async function call(method: string, path: string, body?: unknown) {
 }
 
 test('stopping a running run answers 200; one that does not run answers 409, as the factory does', async () => {
-  expect(await call('POST', '/api/runs/214/stop')).toEqual({ status: 200, body: { stopped: 214 } });
-  expect((await call('POST', '/api/runs/207/stop')).status).toBe(409);
+  expect(await call('POST', '/api/runs/score-pad/214/stop')).toEqual({ status: 200, body: { stopped: 214 } });
+  expect((await call('POST', '/api/runs/score-pad/207/stop')).status).toBe(409);
+});
+
+test('the fake serves one target, score-pad: its item routes name it, and another target is a 404', async () => {
+  expect((await call('POST', '/api/runs/214/stop')).status).toBe(404);
+  expect((await call('POST', '/api/items/nope/398/retry', {})).status).toBe(404);
+  const { body } = await call('GET', '/api/inbox');
+  expect([body.stopped[0].target, body.stopped[0].repo, body.failed]).toEqual(['score-pad', 'dennis-brutski/score-pad', []]);
+  expect(Object.keys(body.open)).toEqual(['score-pad']);
+  const history = await call('GET', '/api/history');
+  expect([history.body.runs[0].target, history.body.runs[0].repo]).toEqual(['score-pad', 'dennis-brutski/score-pad']);
 });
 
 test('approving setup for an item that waits for no setup answers 409', async () => {
-  expect((await call('POST', '/api/items/398/approve-setup', { sha: SETUP_SHA })).status).toBe(409);
+  expect((await call('POST', '/api/items/score-pad/398/approve-setup', { sha: SETUP_SHA })).status).toBe(409);
 });
 
 test('a path part that is not digits finds no route', async () => {
-  expect((await call('GET', '/api/history/abc')).status).toBe(404);
-  expect((await call('POST', '/api/runs/x214/stop')).status).toBe(404);
+  expect((await call('GET', '/api/history/score-pad/abc')).status).toBe(404);
+  expect((await call('POST', '/api/runs/score-pad/x214/stop')).status).toBe(404);
 });
 
 test('the stats take any days from 1 to 365, and refuse others', async () => {
@@ -68,7 +78,7 @@ test('a route that throws answers 500 with the factory\'s error, as lib/web.mjs 
   await api.close();
   api = await startFakeApi({ dist, history: 'throw' });
   expect(await call('GET', '/api/history')).toEqual({ status: 500, body: { error: 'the cockpit hit an error; see the terminal' } });
-  expect((await call('GET', '/api/history/198')).status).toBe(200);
+  expect((await call('GET', '/api/history/score-pad/198')).status).toBe(200);
 });
 
 test('the inbox works out each card from the stop comments and labels', async () => {
@@ -89,17 +99,17 @@ test('the inbox works out each card from the stop comments and labels', async ()
 });
 
 test('a retried item leaves the inbox, and an approved issue leaves the ready list', async () => {
-  expect(await call('POST', '/api/items/398/retry', {})).toEqual({ status: 200, body: { retried: 398 } });
-  expect(await call('POST', '/api/issues/430/approve', { stage: 'implement' })).toEqual({ status: 200, body: { approved: 430, stage: 'implement' } });
+  expect(await call('POST', '/api/items/score-pad/398/retry', {})).toEqual({ status: 200, body: { retried: 398 } });
+  expect(await call('POST', '/api/issues/score-pad/430/approve', { stage: 'implement' })).toEqual({ status: 200, body: { approved: 430, stage: 'implement' } });
   const { body } = await call('GET', '/api/inbox');
   expect(body.stopped.map((s: { number: number }) => s.number)).toEqual([407, 401]);
   expect(body.ready).toEqual([]);
 });
 
 test('the setup diff of #407 is its fixed diff, and approving its commit takes it out of the inbox', async () => {
-  const diff = await call('GET', '/api/items/407/setup-diff');
+  const diff = await call('GET', '/api/items/score-pad/407/setup-diff');
   expect([diff.status, diff.body.sha, diff.body.diff]).toEqual([200, SETUP_SHA, expect.stringContaining('diff --git a/package.json')]);
-  expect(await call('POST', '/api/items/407/approve-setup', { sha: SETUP_SHA })).toEqual({ status: 200, body: { approvedSetup: 407, sha: SETUP_SHA } });
+  expect(await call('POST', '/api/items/score-pad/407/approve-setup', { sha: SETUP_SHA })).toEqual({ status: 200, body: { approvedSetup: 407, sha: SETUP_SHA } });
   expect((await call('GET', '/api/inbox')).body.setup).toEqual([]);
 });
 
@@ -118,15 +128,15 @@ test('History lists #207\'s and #198\'s runs newest first, then one run for each
 });
 
 test('one run\'s history has its sessions, its waits and its pull request; #198\'s was auto-merged', async () => {
-  const sorted = await call('GET', '/api/history/207');
+  const sorted = await call('GET', '/api/history/score-pad/207');
   expect(sorted.status).toBe(200);
   const [first, second] = sorted.body.runs;
   expect([first.outcome.label, first.sessions[0].confidence, first.waits.length]).toEqual(['not clear enough', 55, 1]);
   expect(second.sessions.map((s: { name: string }) => s.name)).toEqual(['rework', 'fix']);
   expect(sorted.body.pullRequest).toMatchObject({ number: 208, autoMerged: false, mergedAt: null });
-  const undo = await call('GET', '/api/history/198');
+  const undo = await call('GET', '/api/history/score-pad/198');
   expect(undo.body.pullRequest).toMatchObject({ number: 199, autoMerged: true, mergedBy: 'dennis-brutski' });
-  expect((await call('GET', '/api/history/430')).status).toBe(404);
+  expect((await call('GET', '/api/history/score-pad/430')).status).toBe(404);
 });
 
 test('settings start with no page change; a change shows as the page\'s, and its reset takes it back', async () => {
@@ -141,16 +151,16 @@ test('settings start with no page change; a change shows as the page\'s, and its
 });
 
 test('every request is recorded with its method, path, query, content type and body', async () => {
-  await call('POST', '/api/items/398/retry', { answer: 'Yes.' });
+  await call('POST', '/api/items/score-pad/398/retry', { answer: 'Yes.' });
   await call('GET', '/api/stats?days=7');
   expect(api.requests).toEqual([
-    { method: 'POST', path: '/api/items/398/retry', query: '', contentType: 'application/json', body: { answer: 'Yes.' } },
+    { method: 'POST', path: '/api/items/score-pad/398/retry', query: '', contentType: 'application/json', body: { answer: 'Yes.' } },
     { method: 'GET', path: '/api/stats', query: '?days=7', contentType: 'application/json', body: null },
   ]);
 });
 
 test('a write that is not JSON is refused with 400', async () => {
-  const res = await fetch(`${api.base}/api/items/398/retry`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' });
+  const res = await fetch(`${api.base}/api/items/score-pad/398/retry`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' });
   expect(res.status).toBe(400);
 });
 
@@ -158,5 +168,70 @@ test('with history: hang, /api/history never answers, and one run\'s page still 
   await api.close();
   api = await startFakeApi({ dist, history: 'hang' });
   await expect(fetch(`${api.base}/api/history`, { signal: AbortSignal.timeout(300) })).rejects.toThrow();
-  expect((await call('GET', '/api/history/198')).status).toBe(200);
+  expect((await call('GET', '/api/history/score-pad/198')).status).toBe(200);
+});
+
+test("the live state's runs are score-pad's", async () => {
+  const ctrl = new AbortController();
+  const res = await fetch(`${api.base}/api/events`, { signal: ctrl.signal });
+  const reader = res.body!.getReader();
+  let text = '';
+  while (!text.includes('\n\n')) text += new TextDecoder().decode((await reader.read()).value);
+  ctrl.abort();
+  const state = JSON.parse(text.split('data: ')[1]);
+  expect(state.runs.map((r: { target: string }) => r.target)).toEqual(['score-pad', 'score-pad', 'score-pad']);
+});
+
+test('with repos the fake serves three targets, one of them halted, and knows a paused one', async () => {
+  const several = await startFakeApi({ dist, repos: true });
+  try {
+    const get = async (path: string) => (await fetch(several.base + path)).json();
+    const { targets } = await get('/api/targets');
+    expect(targets.map((t: { target: string; state: string }) => [t.target, t.state])).toEqual([
+      ['score-pad', 'running'], ['job-search', 'running'], ['issue-to-pr-factory', 'halted'], ['gin-rummy-vs-llm', 'paused'],
+    ]);
+    expect(targets[2].error).toBeTruthy();
+    expect(targets[0].warnings.length).toBeGreaterThan(0);
+    const inbox = await get('/api/inbox');
+    expect(new Set(inbox.stopped.map((s: { target: string }) => s.target))).toEqual(new Set(['score-pad', 'job-search']));
+    expect(new Set(inbox.queued.map((s: { target: string }) => s.target))).toEqual(new Set(['score-pad', 'job-search']));
+    const history = await get('/api/history');
+    expect(new Set(history.runs.map((r: { target: string }) => r.target))).toEqual(new Set(['score-pad', 'job-search']));
+    expect((await fetch(`${several.base}/api/stats?target=job-search`)).status).toBe(200);
+  } finally {
+    await several.close();
+  }
+});
+
+test('with repos the live state names the served targets, its runs and its warnings carry their target', async () => {
+  const several = await startFakeApi({ dist, repos: true });
+  const ac = new AbortController();
+  try {
+    const res = await fetch(`${several.base}/api/events`, { signal: ac.signal });
+    const reader = res.body!.getReader();
+    let text = '';
+    while (!text.includes('\n\n')) text += new TextDecoder().decode((await reader.read()).value);
+    const state = JSON.parse(/data: (.*)/.exec(text)![1]);
+    expect(state.targets.map((t: { target: string }) => t.target)).toEqual(['score-pad', 'job-search', 'issue-to-pr-factory']);
+    expect(state.warningTargets).toHaveLength(state.warnings.length);
+    expect(state.warningTargets).toContain('score-pad');
+    expect(new Set(state.runs.filter((r: { status: string }) => r.status === 'running').map((r: { target: string }) => r.target)))
+      .toEqual(new Set(['score-pad', 'job-search']));
+    expect((await fetch(`${several.base}/api/runs/job-search/219/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
+  } finally {
+    ac.abort();
+    await several.close();
+  }
+});
+
+test('without repos the state names no targets', async () => {
+  const ac = new AbortController();
+  const res = await fetch(`${api.base}/api/events`, { signal: ac.signal });
+  const reader = res.body!.getReader();
+  let text = '';
+  while (!text.includes('\n\n')) text += new TextDecoder().decode((await reader.read()).value);
+  ac.abort();
+  const state = JSON.parse(/data: (.*)/.exec(text)![1]);
+  expect(state.targets).toBeUndefined();
+  expect((await call('GET', '/api/targets')).body.targets.map((t: { target: string }) => t.target)).toEqual(['score-pad']);
 });

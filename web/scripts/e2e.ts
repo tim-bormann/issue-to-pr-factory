@@ -83,7 +83,7 @@ test('stopping a running run posts to its stop route with a JSON body', async ()
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
   await page.locator('[data-confirm]').click();
   await toast('#214 stopped');
-  assert.deepEqual(writes(), [{ method: 'POST', path: '/api/runs/214/stop', body: {}, contentType: JSON_TYPE }]);
+  assert.deepEqual(writes(), [{ method: 'POST', path: '/api/runs/score-pad/214/stop', body: {}, contentType: JSON_TYPE }]);
 });
 
 test('an answer to a stopped item is posted with its retry, and the item leaves the inbox', async () => {
@@ -94,7 +94,7 @@ test('an answer to a stopped item is posted with its retry, and the item leaves 
   await toast('Answer posted on #401 · retry queued');
   await card('#401 stopped').waitFor({ state: 'detached', ...WAIT });
   assert.deepEqual(writes(), [
-    { method: 'POST', path: '/api/items/401/retry', body: { answer: 'Three, with a column each.' }, contentType: JSON_TYPE },
+    { method: 'POST', path: '/api/items/score-pad/401/retry', body: { answer: 'Three, with a column each.' }, contentType: JSON_TYPE },
   ]);
 });
 
@@ -103,7 +103,7 @@ test('a plain retry of a stopped item sends an empty JSON body, and the item lea
   await card('#398 stopped').locator('[data-retry]').click();
   await toast('#398 retry queued');
   await card('#398 stopped').waitFor({ state: 'detached', ...WAIT });
-  assert.deepEqual(writes(), [{ method: 'POST', path: '/api/items/398/retry', body: {}, contentType: JSON_TYPE }]);
+  assert.deepEqual(writes(), [{ method: 'POST', path: '/api/items/score-pad/398/retry', body: {}, contentType: JSON_TYPE }]);
 });
 
 test('approving a ready issue for implement posts the stage, and the issue leaves the inbox', async () => {
@@ -111,14 +111,14 @@ test('approving a ready issue for implement posts the stage, and the issue leave
   await card('#430 ready').locator('[data-implement]').click();
   await toast('#430 labelled agent:implement');
   await card('#430 ready').waitFor({ state: 'detached', ...WAIT });
-  assert.deepEqual(writes(), [{ method: 'POST', path: '/api/issues/430/approve', body: { stage: 'implement' }, contentType: JSON_TYPE }]);
+  assert.deepEqual(writes(), [{ method: 'POST', path: '/api/issues/score-pad/430/approve', body: { stage: 'implement' }, contentType: JSON_TYPE }]);
 });
 
 test('approving setup once its diff is read posts the commit, and the item leaves the inbox', async () => {
   await open('#/inbox');
   const setup = card('#407 setup approval');
   await setup.locator('.df-b').first().waitFor(WAIT);
-  assert.ok(reads().includes('/api/items/407/setup-diff'));
+  assert.ok(reads().includes('/api/items/score-pad/407/setup-diff'));
   assert.equal(await setup.locator('[data-approve]').isDisabled(), true);
   // The owner reads each file's diff to its end: the first is open, the second opens on a click.
   const readToEnd = (file: string) => setup.locator(`[aria-label="${file} diff"]`).evaluate((el) => { el.scrollTop = el.scrollHeight; });
@@ -129,7 +129,7 @@ test('approving setup once its diff is read posts the commit, and the item leave
   await toast(`Setup approved for ${SETUP_SHA.slice(0, 7)} · runs on the next poll`);
   await setup.waitFor({ state: 'detached', ...WAIT });
   assert.deepEqual(writes(), [
-    { method: 'POST', path: '/api/items/407/approve-setup', body: { sha: SETUP_SHA }, contentType: JSON_TYPE },
+    { method: 'POST', path: '/api/items/score-pad/407/approve-setup', body: { sha: SETUP_SHA }, contentType: JSON_TYPE },
   ]);
 });
 
@@ -158,7 +158,7 @@ test('a History run opens from the list, and the page switches between its runs'
   await page.locator('.crumb', { hasText: '#207 review' }).waitFor(WAIT);
   assert.match(page.url(), /#\/history\/207\?run=2$/);
   assert.equal((await page.locator('h1').textContent())?.trim(), 'Sort players by score');
-  assert.ok(reads().includes('/api/history/207'));
+  assert.ok(reads().includes('/api/history/score-pad/207'));
 
   await page.locator('[data-runs] a', { hasText: 'run 1' }).click();
   await page.locator('.crumb', { hasText: '#207 implement' }).waitFor(WAIT);

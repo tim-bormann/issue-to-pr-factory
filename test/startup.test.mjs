@@ -68,9 +68,16 @@ test('portTakenWarning with webHost says the home network link changes and to gi
   assert.match(w, /targets\/demo\.mjs or local\.mjs/);
 });
 
-test('setupTokenWarning names every token source, and is null without one (ADR 0012)', () => {
+test('setupTokenWarning names every token source, and is null without one (ADR 0013)', () => {
   assert.equal(setupTokenWarning({ privateSources: [{ url: 'https://github.com/o/a', via: 'token' }, { url: 'https://github.com/o/m', via: 'mirror' }, { url: 'https://github.com/o/b', via: 'token' }] }),
-    "setup gets the token in setupTokenFile for https://github.com/o/a, https://github.com/o/b: setup's code, which nobody has read, can read it and send it to the hosts it may reach (ADR 0012)");
+    "setup gets the token in setupTokenFile for https://github.com/o/a, https://github.com/o/b: setup's code, which nobody has read, can read it and send it to the hosts it may reach (ADR 0013)");
   assert.equal(setupTokenWarning({ privateSources: [{ url: 'https://github.com/o/m', via: 'mirror' }] }), null);
   assert.equal(setupTokenWarning({}), null);
+});
+
+test('portTakenWarning with several targets never says to set webPort in a target file, which would stop the factory', () => {
+  const w = portTakenWarning({ target: 'demo', webPort: 4711, webHost: 'lan' }, { several: true });
+  assert.match(w, /home network link changes on every start/);
+  assert.match(w, /serve every target from one factory, or set another `webPort` in local\.mjs$/);
+  assert.doesNotMatch(w, /targets\//);
 });

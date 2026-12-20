@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world } from './world.mjs';
 import { gate, clean, implement, polls, factoryComments, settled } from './steps.mjs';
+import { png } from '../fakes/png.mjs';
 
 test('a clear labelled issue becomes a pull request', async () => {
   const w = await world();
@@ -176,6 +177,19 @@ test('a fork\'s pull request on the same branch name is left alone, and the fact
     assert.match(own[0].body, new RegExp(`Closes #${n}`));
     assert.ok(factoryComments(w, n).some((c) => c.body.includes(`/pull/${own[0].number}`)));
     assert.ok(!factoryComments(w, n).some((c) => c.body.includes(`/pull/${fork}`)));
+    f.signal('SIGINT'); await f.exited;
+  } finally { w.close(); }
+});
+
+test('a session that commits a clean PNG gets its branch pushed and its pull request', async () => {
+  const w = await world();
+  try {
+    const n = w.issue({ labels: ['agent:implement'] });
+    w.script(n, [gate(90), { ...implement({ 'src/a.js': 'export const a = 2;\n' }, 'Add a screenshot'), writeBase64: { 'screenshots/a.png': png().toString('base64') } }, clean]);
+    const f = w.start();
+    await w.until(settled(w, n, 'agent:done'), 20000, 'agent:done without agent:in-progress');
+    assert.equal(w.pr().isDraft, false);
+    assert.deepEqual(w.branch(`factory/issue-${n}`).subjects, ['Add a screenshot']);
     f.signal('SIGINT'); await f.exited;
   } finally { w.close(); }
 });

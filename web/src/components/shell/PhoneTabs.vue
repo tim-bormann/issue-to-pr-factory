@@ -1,10 +1,15 @@
 <!-- prototype: tabsH -->
 <script setup lang="ts">
 import AppIcon from '../base/AppIcon.vue';
+import { computed } from 'vue';
 import { useNav } from '../../composables/useNav';
+import { useRepoLink } from '../../composables/useRepoLink';
 
 withDefaults(defineProps<{ waiting?: number }>(), { waiting: 0 });
-const links = useNav();
+const nav = useNav();
+// Repos has no tab: the repo filter's sheet leads there.
+const links = computed(() => nav.value.filter((l) => !l.railOnly));
+const repoLink = useRepoLink();
 </script>
 
 <template>
@@ -15,7 +20,7 @@ const links = useNav();
     <RouterLink
       v-for="link in links"
       :key="link.to"
-      :to="link.to"
+      :to="repoLink(link.to)"
       :aria-current="link.current ? 'page' : undefined"
       :title="link.hint"
     >

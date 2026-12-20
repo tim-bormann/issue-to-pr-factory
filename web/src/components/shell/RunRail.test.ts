@@ -230,7 +230,7 @@ test('a stopped run whose issue is queued again is listed under Queued only', as
     run(609, { status: 'parked', endedAt: NOW - 1000, end: 'This issue is not clear' }),
     run(7, { status: 'parked', endedAt: NOW - 2000, end: 'needs a human' }),
   ]);
-  useInboxStore().inbox = makeInbox({ queued: [makeQueued(612, { slot: 609 })] });
+  useInboxStore().inbox = makeInbox({ queued: [makeQueued(612, { slot: 609 })], open: { 'score-pad': [609, 7, 612] } });
   await rail.vm.$nextTick();
   expect(issues(rail, 'stopped')).toEqual(['#7']);
   expect(issues(rail, 'queued')).toContain('#612');
@@ -246,7 +246,7 @@ test('answered runs do not take one of the three Stopped places', async () => {
     run(3, { status: 'parked', endedAt: NOW - 3000, end: 'c' }),
     run(4, { status: 'parked', endedAt: NOW - 4000, end: 'd' }),
   ]);
-  useInboxStore().inbox = makeInbox({ queued: [makeQueued(1, { slot: 1 })] });
+  useInboxStore().inbox = makeInbox({ queued: [makeQueued(1, { slot: 1 })], open: { 'score-pad': [1, 2, 3, 4] } });
   await rail.vm.$nextTick();
   expect(issues(rail, 'stopped')).toEqual(['#2', '#3', '#4']);
 });
@@ -255,4 +255,58 @@ test('until the inbox is read, a stopped run shows its reason', async () => {
   const rail = await mountRail([run(609, { status: 'parked', endedAt: NOW, end: 'This issue is not clear' })]);
   expect(rail.find('[data-section=stopped] .rr-meta').text()).toBe('implement · This issue is not clear');
   expect(rail.find('[data-section=stopped] .dot').classes()).toContain('wait');
+});
+
+test('a stopped run whose issue is closed is listed neither under Stopped nor under Finished; an open one keeps its reason', async () => {
+  const rail = await mountRail([
+    run(197, { status: 'parked', endedAt: NOW - 1000, end: 'could not check two screenshots' }),
+    run(198, { status: 'failed', endedAt: NOW - 2000, end: 'checks failed' }),
+    run(7, { status: 'parked', endedAt: NOW - 3000, end: 'needs a human' }),
+  ]);
+  useInboxStore().inbox = makeInbox({ open: { 'score-pad': [7] } });
+  await rail.vm.$nextTick();
+  expect(issues(rail, 'stopped')).toEqual(['#7']);
+  expect(issues(rail, 'finished')).toEqual([]);
+  expect(rail.find('[data-section=stopped] .rr-meta').text()).toBe('implement · needs a human');
+});
+
+test('a stopped run whose issue is closed does not take one of the three Stopped places', async () => {
+  const rail = await mountRail([
+    run(1, { status: 'parked', endedAt: NOW - 1000, end: 'a' }),
+    run(2, { status: 'parked', endedAt: NOW - 2000, end: 'b' }),
+    run(3, { status: 'failed', endedAt: NOW - 3000, end: 'c' }),
+    run(4, { status: 'parked', endedAt: NOW - 4000, end: 'd' }),
+  ]);
+  useInboxStore().inbox = makeInbox({ open: { 'score-pad': [2, 3, 4] } });
+  await rail.vm.$nextTick();
+  expect(issues(rail, 'stopped')).toEqual(['#2', '#3', '#4']);
+});
+
+test('a finished run whose issue is closed stays under Finished', async () => {
+  const rail = await mountRail([run(13, { status: 'done', endedAt: NOW, end: 'merged' })]);
+  useInboxStore().inbox = makeInbox({ open: {} });
+  await rail.vm.$nextTick();
+  expect(issues(rail, 'finished')).toEqual(['#13']);
+});
+
+test('the same issue running in two targets is two rows, and only the shown one is active', async () => {
+  const rail = await mountRailAt('/live', [run(12, { target: 'web', startedAt: NOW - 5000 }), run(12, { target: 'api', startedAt: NOW - 1000 })]);
+  expect(issues(rail, 'running')).toEqual(['#12', '#12']);
+  expect(rail.findAll('[data-section=running] .rrow').map((r) => r.classes().includes('active'))).toEqual([true, false]);
+});
+
+test('the same issue stopped in two targets is two rows under Stopped', async () => {
+  const rail = await mountRail([
+    run(12, { target: 'web', status: 'parked', endedAt: NOW - 1000 }), run(12, { target: 'api', status: 'parked', endedAt: NOW - 2000 }),
+  ]);
+  expect(issues(rail, 'stopped')).toEqual(['#12', '#12']);
+});
+
+test("a stopped run is closed when its own target's issue is closed, even if another target has that number open", async () => {
+  const rail = await mountRail([
+    run(12, { target: 'web', status: 'parked', endedAt: NOW - 1000, end: 'a' }), run(12, { target: 'api', status: 'parked', endedAt: NOW - 2000, end: 'b' }),
+  ]);
+  useInboxStore().inbox = makeInbox({ open: { api: [12] } });
+  await rail.vm.$nextTick();
+  expect(rail.findAll('[data-section=stopped] .rr-meta').map((m) => m.text())).toEqual(['implement · b']);
 });

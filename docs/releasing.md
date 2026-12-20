@@ -21,9 +21,17 @@ Every change goes through a pull request, releases too. The owner does this, wit
    ```
 
    This changes `package.json` and `package-lock.json`. It may rewrap lines in `package.json` (such as `engines`); that is fine.
-3. Run `npm test`, `npm run lint` and `npm run typecheck`. Commit as "Release <version>", push the branch and open a pull request.
-4. After CI passes, squash-merge it.
-5. Update `main`, then tag the merge commit and push the tag:
+3. If the cockpit page changed since the last release, make its pictures again, so the README and `docs/cockpit.md` show the page as it is. `<last>` is the last release's version:
+
+   ```sh
+   git diff --stat v<last>..main -- web/src     # any output: the page changed
+   npm --prefix web run docshots                # writes docs/img/cockpit-*.png
+   ```
+
+   The new pictures go into the release commit.
+4. Run `npm test`, `npm run lint` and `npm run typecheck`. Commit as "Release <version>", push the branch and open a pull request.
+5. After CI passes, squash-merge it.
+6. Update `main`, then tag the merge commit and push the tag:
 
    ```sh
    git switch main
@@ -33,7 +41,7 @@ Every change goes through a pull request, releases too. The owner does this, wit
    ```
 
    The tag goes on the merge commit, not on the branch: a squash merge leaves the branch's commits out of `main`.
-6. Create the GitHub release. `<notes>` is a file with any change users must act on; it goes at the top of the notes:
+7. Create the GitHub release. `<notes>` is a file with any change users must act on; it goes at the top of the notes:
 
    ```sh
    gh release create v<version> --title v<version> --notes-file <notes> --generate-notes

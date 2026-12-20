@@ -1,4 +1,4 @@
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Access, Settings } from '../types';
@@ -14,8 +14,11 @@ const SETTINGS: Settings = {
     { key: 'maxBudgetUsd', value: 8, source: 'default', editable: true, applies: 'next run', fileValue: 8 },
     { key: 'maxParallelChecks', value: 1, source: 'default', editable: true, applies: 'restart', fileValue: 1 },
     { key: 'owner', value: 'acme', source: 'local', editable: false, applies: 'restart' },
-    { key: 'setup', value: ['npm ci'], source: 'target', editable: false, applies: 'restart' },
-    { key: 'target', value: 'score-pad', source: 'default', editable: false, applies: 'restart' },
+    { key: 'bot', value: null, source: 'config', editable: false, applies: 'restart' },
+    { key: 'webPort', value: 4711, source: 'default', editable: false, applies: 'restart' },
+    { key: 'webHost', value: 'lan', source: 'target', editable: false, applies: 'restart' },
+    { key: 'setup', value: ['npm ci'], source: 'target', editable: false, applies: 'restart', perTarget: true },
+    { key: 'target', value: 'score-pad', source: 'default', editable: false, applies: 'restart', perTarget: true },
   ],
   restartNeeded: [],
 };
@@ -47,7 +50,7 @@ function serve(access: Access = HOME) {
 
 async function mountPage(access?: Access): Promise<VueWrapper> {
   serve(access);
-  const page = mount(SettingsPage, { attachTo: document.body });
+  const page = mount(SettingsPage, { attachTo: document.body, global: { stubs: { RouterLink: RouterLinkStub } } });
   await flushPromises();
   return page;
 }
@@ -77,12 +80,12 @@ test('each operating setting gets a row with its field, source, when it applies 
   expect(rows[0].find('.sd').text()).toBe('How often GitHub is checked for labelled issues.');
 });
 
-test('trust rows show the value and where to change it, and have no input', async () => {
+test('trust rows show the factory-wide settings with where to change each, none of a target, and have no input', async () => {
   const page = await mountPage();
   const rows = page.findAll('[aria-label="Trust settings"] .lock');
-  expect(rows.map((r) => r.find('.sn').text())).toEqual(['owner', 'setup', 'target']);
-  expect(rows.map((r) => r.find('.v').text())).toEqual(['acme', 'npm ci', 'score-pad']);
-  expect(rows.map((r) => r.find('.where').text())).toEqual(['change in local.mjs', 'change in targets/score-pad.mjs', 'change in targets/score-pad.mjs']);
+  expect(rows.map((r) => r.find('.sn').text())).toEqual(['owner', 'bot', 'webPort', 'webHost']);
+  expect(rows.map((r) => r.find('.v').text())).toEqual(['acme', 'not set', '4711', 'lan']);
+  expect(rows.map((r) => r.find('.where').text())).toEqual(['change in local.mjs', 'change in local.mjs', 'change in local.mjs', 'change in targets/score-pad.mjs']);
   expect(page.find('[aria-label="Trust settings"]').findAll('input, textarea, select')).toHaveLength(0);
 });
 
@@ -242,7 +245,7 @@ test('without the home network there is no fingerprint and no QR code', async ()
 test('a failed read says why', async () => {
   serve();
   replies['GET /api/settings'] = { status: 500, body: { error: 'could not read local.web.json' } };
-  const page = mount(SettingsPage, { attachTo: document.body });
+  const page = mount(SettingsPage, { attachTo: document.body, global: { stubs: { RouterLink: RouterLinkStub } } });
   await flushPromises();
   expect(page.find('[aria-label="Operating settings"]').text()).toContain('could not read local.web.json');
 });
@@ -270,4 +273,18 @@ test('Copy and the QR buttons say what they do on hover', async () => {
   expect(page.find('[data-qr-toggle]').attributes('title')).toBe('Show a QR code that opens this page on your phone, logged in');
   await page.find('[data-qr-toggle]').trigger('click');
   expect(page.find('[data-qr-toggle]').attributes('title')).toBe('Hide the QR code now');
+});
+
+test('the trust settings say where the settings of one repo are', async () => {
+  const note = (await mountPage()).find('.trust-note');
+  expect(note.text()).toContain('set per repo: see Repos.');
+  expect(note.findComponent(RouterLinkStub).props('to')).toBe('/repos');
+});
+
+test('with --local the model, which the page may not change then, is still shown', async () => {
+  serve();
+  replies['GET /api/settings'] = { status: 200, body: { settings: [{ key: 'model', value: 'qwen', source: 'local', editable: false, applies: 'next session' }], restartNeeded: [] } };
+  const page = mount(SettingsPage, { attachTo: document.body, global: { stubs: { RouterLink: RouterLinkStub } } });
+  await flushPromises();
+  expect(page.findAll('[aria-label="Trust settings"] .lock .sn').map((s) => s.text())).toEqual(['model']);
 });

@@ -17,10 +17,20 @@ It reads back only the issue number and that list, from its own part between `Cl
 
 **usage-limit wait**: after a session fails at the Claude plan's usage limit (a `rate_limit_event` line from the CLI whose status is not `allowed` or `allowed_warning`, `lib/limit.mjs`), the factory starts no new runs until the reset; the item keeps its trigger label and gets no `agent:needs-human`. Held in memory only (`lib/loop.mjs`).
 
-**halt**: what the factory does to its running runs after a fatal error (`board.halt` in `lib/runs.mjs`): no run starts another session, every run not yet parked is parked on GitHub with the error, and only then is each running session stopped.
+**halt**: what the factory does to a target after a fatal error from it (`board.halt` in `lib/runs.mjs`): no run of it starts another session, every run not yet parked is parked on GitHub with the error, and only then is each running session stopped. The target starts nothing more until the next start of the factory; the others go on. An error of the factory itself halts every target.
+
+**target**: one repo the factory works on, with its own settings file `targets/<name>.mjs`, run folder, clones, checks and lock. One factory serves every target (ADR 0012); an issue is known by its target and number.
+
+**turns**: how free slots go to the targets (`tickTargets` in `lib/loop.mjs`): among the targets whose best waiting item has the highest priority, the one that started a run longest ago is next. Not the `turns` setting, which limits an agent session.
+
+**paused target**: a target with `paused: true` in its part of `targets` in `local.mjs`: a bare `npm start` leaves it out, `npm start -- <name>` serves it.
 
 **cockpit**: the local web page the factory serves unless `webPort` is null (`lib/web.mjs`): live runs, inbox, history, stats and settings, and it can stop a run or the factory. Opened only through the link the terminal prints (ADR 0011).
 
 **backlog**: an open issue with the plain `backlog` label (`BACKLOG` in `lib/ready.mjs`): kept open to build later, so not ready to approve. Not a factory label: no stage starts or stops on it. The cockpit inbox lists it under the Backlog filter.
 
 **queue**: the labelled items the factory would start or that wait for other issues, in the order the loop takes them (highest priority, then lowest effort, then oldest; `queued` in `lib/inbox.mjs`). The cockpit shows it as Queued in the rail, and as a count on Live on a phone, which has no rail. Worked out from the inbox's cached lists, so it can be up to 15 s old, and it does not know about a usage-limit wait or the free slots. A factory pull request names its issue as its `slot`, since it waits while that issue runs.
+
+**bot**: the factory's own GitHub machine account (`bot` in `local.mjs`), logged in to `gh` in `~/.config/gh/factory`. The factory's comments, labels, pull requests and pushes go out as it; the cockpit's buttons go out as the owner. Unset, the owner is the bot (`lib/accounts.mjs`).
+
+**approvers**: the logins whose trigger labels, issue edits and comments count (`approvers` in `local.mjs`; unset, just the owner). Together with the bot they are the trusted accounts (`isTrusted` in `lib/accounts.mjs`).

@@ -4,6 +4,9 @@ import type { CockpitState, Run } from '../types';
 /** When a run ended, for sorting and for its "ago" time: a run with no end counts from its start. */
 export const endTime = (r: Run): number => r.endedAt ?? r.startedAt;
 
+/** A run's key, as the factory keeps its runs: by target and issue, so #12 in two targets is two runs. */
+export const runKey = (r: Pick<Run, 'issue' | 'target'>): string => `${r.target ?? ''}#${r.issue}`;
+
 export type Connection = 'connecting' | 'live' | 'offline' | 'ended' | 'loggedOut';
 
 /** The factory's live state, how the page is connected to it, and when it froze (`null` while live). */

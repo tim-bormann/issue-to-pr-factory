@@ -100,7 +100,9 @@ test('a port in use gives a warning and the page starts on a free port instead',
     const f = w.start();
     await w.until(() => LINK.test(f.output()), 20000, 'the cockpit line');
     assert.match(f.output(), new RegExp(`warning: cockpit port ${port} is in use: it runs on a free port instead`));
-    assert.doesNotMatch(f.output(), /home network link|webPort/);
+    // The world sets webPort in its target file, which has a startup warning of its own (ADR 0012).
+    const rest = f.output().replace(/^.* demo warning: targets\/demo\.mjs sets webPort, .*\n/m, '');
+    assert.doesNotMatch(rest, /home network link|webPort/);
     const [, link] = /** @type {RegExpMatchArray} */ (LINK.exec(f.output()));
     assert.notEqual(Number(new URL(link).port), port);
     assert.equal((await fetch(link, { redirect: 'manual' })).status, 302);
@@ -165,7 +167,7 @@ test('POST /api/runs/<n>/stop from the page stops the session, and the run parks
     const cookie = /** @type {string} */ ((await fetch(link, { redirect: 'manual' })).headers.get('set-cookie')?.split(';')[0]);
     await w.until(() => w.claudeCalls().some((c) => c.session === 'implement'), 20000, 'the implement session');
     const origin = new URL(link).origin;
-    const stop = () => fetch(new URL(`/api/runs/${n}/stop`, link), {
+    const stop = () => fetch(new URL(`/api/runs/demo/${n}/stop`, link), {
       method: 'POST', body: '{}', headers: { cookie, origin, 'content-type': 'application/json' },
     });
     // The session may take a moment to register its stopper after it starts.
@@ -196,7 +198,7 @@ test('POST /api/items/<n>/retry with an answer posts it, removes agent:needs-hum
     const [, link] = /** @type {RegExpMatchArray} */ (LINK.exec(f.output()));
     const cookie = /** @type {string} */ ((await fetch(link, { redirect: 'manual' })).headers.get('set-cookie')?.split(';')[0]);
     w.script(n, [gate(90), { session: 'implement', output: ok('Change a') }, clean]);
-    const res = await fetch(new URL(`/api/items/${n}/retry`, link), {
+    const res = await fetch(new URL(`/api/items/demo/${n}/retry`, link), {
       method: 'POST', body: JSON.stringify({ answer: 'Use 2, as the issue says.' }),
       headers: { cookie, origin: new URL(link).origin, 'content-type': 'application/json' },
     });
@@ -231,7 +233,7 @@ test('GET /api/items/<n>/setup-diff shows the protected change, and POST /api/it
 
     const [, link] = /** @type {RegExpMatchArray} */ (LINK.exec(f.output()));
     const cookie = /** @type {string} */ ((await fetch(link, { redirect: 'manual' })).headers.get('set-cookie')?.split(';')[0]);
-    const got = await fetch(new URL(`/api/items/${n}/setup-diff`, link), { headers: { cookie } });
+    const got = await fetch(new URL(`/api/items/demo/${n}/setup-diff`, link), { headers: { cookie } });
     assert.equal(got.status, 200, await got.clone().text());
     const { sha: shown, files, diff } = await got.json();
     assert.equal(shown, sha);
@@ -241,7 +243,7 @@ test('GET /api/items/<n>/setup-diff shows the protected change, and POST /api/it
     assert.doesNotMatch(diff, /src\/a\.js/);
 
     w.script(n, [gate(90), { session: 'implement', output: { status: 'incomplete', summary: 'Stuck', detail: 'Still no ideas' } }]);
-    const res = await fetch(new URL(`/api/items/${n}/approve-setup`, link), {
+    const res = await fetch(new URL(`/api/items/demo/${n}/approve-setup`, link), {
       method: 'POST', body: JSON.stringify({ sha }), headers: { cookie, origin: new URL(link).origin, 'content-type': 'application/json' },
     });
     assert.equal(res.status, 200, await res.clone().text());
@@ -272,7 +274,7 @@ test('GET /api/history and /api/history/<n> show a past run with its sessions, s
     const { runs } = await list.json();
     assert.deepEqual(runs.map((r) => [r.issue, r.index, r.stage, r.outcome.kind, r.sessionCount]), [[n, 1, 'implement', 'stopped', 2]]);
 
-    const one = await fetch(new URL(`/api/history/${n}`, link), { headers: { cookie } });
+    const one = await fetch(new URL(`/api/history/demo/${n}`, link), { headers: { cookie } });
     assert.equal(one.status, 200, await one.clone().text());
     const [run] = (await one.json()).runs;
     assert.deepEqual(run.sessions.map((s) => [s.name, s.seq, s.confidence]), [['gate', 1, 90], ['implement', 2, null]]);
@@ -280,7 +282,26 @@ test('GET /api/history and /api/history/<n> show a past run with its sessions, s
     assert.equal(run.outcome.label, 'agent could not finish');
     assert.equal(run.waits.length, 1);
     assert.equal(run.waits[0].to, null);
-    assert.equal((await fetch(new URL(`/api/history/${n + 100}`, link), { headers: { cookie } })).status, 404);
+    assert.equal((await fetch(new URL(`/api/history/demo/${n + 100}`, link), { headers: { cookie } })).status, 404);
+    f.signal('SIGINT'); await f.exited;
+  } finally { w.close(); }
+});
+
+test('GET /api/runs/<target>/<n>/refusals lists the refused tool calls the run counts as denied', async () => {
+  const w = await world({ settings: { webPort: 0 } });
+  try {
+    const n = w.issue({ labels: ['agent:implement'] });
+    const result = { permission_denials: [{ tool_name: 'Read', tool_use_id: 'r', tool_input: { file_path: '/tmp/x/web.diff' } }] };
+    w.script(n, [gate(90), { session: 'implement', output: { status: 'incomplete', summary: 'x', detail: 'not yet' }, result }]);
+    const f = w.start();
+    await w.until(() => LINK.test(f.output()), 20000, 'the cockpit line');
+    await w.until(settled(w, n, 'agent:needs-human'), 20000, 'the park');
+    assert.match(f.output(), /1 denied/);
+    const [, link] = /** @type {RegExpMatchArray} */ (LINK.exec(f.output()));
+    const cookie = /** @type {string} */ ((await fetch(link, { redirect: 'manual' })).headers.get('set-cookie')?.split(';')[0]);
+    const res = await fetch(new URL(`/api/runs/demo/${n}/refusals`, link), { headers: { cookie } });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(await res.json(), { refusals: [{ stage: 'implement', session: 'implement', tool: 'Read', input: '/tmp/x/web.diff', reason: null }] });
     f.signal('SIGINT'); await f.exited;
   } finally { w.close(); }
 });
@@ -342,7 +363,7 @@ test('POST /api/issues/<n>/approve with stage implement adds agent:implement, an
     const f = w.start();
     await w.until(() => LINK.test(f.output()), 20000, 'the cockpit line');
     const { send } = await enter(f);
-    const res = await send('POST', `/api/issues/${n}/approve`, { stage: 'implement' });
+    const res = await send('POST', `/api/issues/demo/${n}/approve`, { stage: 'implement' });
     assert.equal(res.status, 200, await res.clone().text());
     assert.deepEqual(await res.json(), { approved: n, stage: 'implement' });
     assert.ok(w.item(n).labelEvents.some((e) => e.label === 'agent:implement' && e.actor === w.state().login), 'agent:implement was added');
@@ -360,7 +381,7 @@ test('POST /api/issues/<n>/backlog puts a ready issue in the backlog on GitHub, 
     const f = w.start();
     await w.until(() => LINK.test(f.output()), 20000, 'the cockpit line');
     const { link, cookie, send } = await enter(f);
-    const res = await send('POST', `/api/issues/${n}/backlog`, { backlog: true });
+    const res = await send('POST', `/api/issues/demo/${n}/backlog`, { backlog: true });
     assert.equal(res.status, 200, await res.clone().text());
     assert.deepEqual(await res.json(), { number: n, backlog: true });
     assert.ok(w.item(n).labels.includes('backlog'), 'the backlog label is on the issue');
@@ -368,14 +389,14 @@ test('POST /api/issues/<n>/backlog puts a ready issue in the backlog on GitHub, 
     assert.deepEqual(inbox.ready.map((r) => r.number), []);
     assert.deepEqual(inbox.backlog.map((r) => r.number), [n]);
     assert.match(f.output(), new RegExp(`#${n}\\s+│ cockpit: put in the backlog`));
-    const again = await send('POST', `/api/issues/${n}/backlog`, { backlog: true });
+    const again = await send('POST', `/api/issues/demo/${n}/backlog`, { backlog: true });
     assert.equal(again.status, 409);
     assert.deepEqual(await again.json(), { error: `#${n} in the backlog` });
-    const back = await send('POST', `/api/issues/${n}/backlog`, { backlog: false });
+    const back = await send('POST', `/api/issues/demo/${n}/backlog`, { backlog: false });
     assert.equal(back.status, 200, await back.clone().text());
     assert.deepEqual(await back.json(), { number: n, backlog: false });
     assert.ok(!w.item(n).labels.includes('backlog'), 'the backlog label is gone');
-    const bad = await send('POST', `/api/issues/${n}/backlog`, { backlog: 'yes' });
+    const bad = await send('POST', `/api/issues/demo/${n}/backlog`, { backlog: 'yes' });
     assert.equal(bad.status, 400);
     f.signal('SIGINT'); await f.exited;
   } finally { w.close(); }
@@ -636,7 +657,7 @@ test("with webToken 'file' and no terminal, the output holds no token, and the b
   const port = await new Promise((done) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = /** @type {import("node:net").AddressInfo} */ (s.address()).port; s.close(() => done(p)); }); });
   const w = await world({ settings: { webPort: port, webToken: 'file' }, home });
   try {
-    const shown = `cockpit: http://127.0.0.1:${port}/ (the link: npm run cockpit-link -- demo)`;
+    const shown = `cockpit: http://127.0.0.1:${port}/ (the link: npm run cockpit-link)`;
     const f = w.start();
     await w.until(() => f.output().includes(shown), 20000, 'the cockpit line');
     assert.doesNotMatch(f.output(), /[0-9a-f]{64}/, 'no token in the output');

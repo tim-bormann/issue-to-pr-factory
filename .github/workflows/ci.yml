@@ -26,7 +26,7 @@ jobs:
         run: |
           npm test 2>&1 | tee test-output.txt
           echo "branches=$(awk -F'|' '/^ℹ all files +\|/ { gsub(/ /, "", $3); print $3; exit }' test-output.txt)" >> "$GITHUB_OUTPUT"
-  # The same suite natively on Windows (docs/adr/0013). Lint, typecheck and coverage's badge stay with the Linux job.
+  # The same suite natively on Windows (docs/adr/0014). Lint, typecheck and coverage's badge stay with the Linux job.
   windows:
     runs-on: windows-latest
     steps:

@@ -8,6 +8,7 @@ import { OPEN_ISSUES_JQ } from '../../../lib/github.mjs';
 import { labelEventsJq } from '../../../lib/github.mjs';
 import { issueLabelEventsJq, ISSUE_TITLE_JQ } from '../../../lib/github.mjs';
 import { PULL_MERGE_JQ } from '../../../lib/github.mjs';
+import { PULLS_AUTHOR_JQ } from '../../../lib/github.mjs';
 
 const argv = process.argv.slice(2);
 const file = process.env.FAKE_GH_STATE;
@@ -39,6 +40,13 @@ let out = '', code = 0, delay = 0;
 try {
   const s = JSON.parse(readFileSync(file, 'utf8'));
   s.calls.push(argv);
+  // Several targets in one world: a repo named in s.repos has its own items, numbers and labels, in place of the top ones for this call.
+  const repo = opt.repo ?? (/^repos\/([^/]+\/[^/]+)/.exec(pos[1] ?? '')?.[1] || `${field('owner')[0]}/${field('name')[0]}`);
+  const own = s.repos?.[repo], top = Object.fromEntries(['items', 'nextNumber', 'repoLabels', 'labelStyles'].map((k) => [k, s[k]]));
+  if (own) for (const k of Object.keys(top)) s[k] = own[k];
+  // gh run with the bot's folder (GH_CONFIG_DIR) answers and acts as the bot; the person's login comes back before the write.
+  const person = s.login;
+  if (s.bot && process.env.GH_CONFIG_DIR === s.bot.configDir) s.login = s.bot.login;
   const item = (n) => s.items.find((i) => i.number === Number(n)) ?? die(`fake gh: no item #${n} (HTTP 404)`);
   const url = (repo, n) => `https://github.com/${repo}/pull/${n}`;
   const unsupported = () => die(`fake gh: unsupported command: ${argv.join(' ')}`, 2);
@@ -60,6 +68,8 @@ try {
         closedByPullRequestsReferences: { nodes: i.pullRequests ?? [] } } : {}),
       // fields: { Priority: 'High', ... }, as the single-select issue field values GitHub gives.
       ...(/\bissueFieldValues\(/.test(query) ? { issueFieldValues: { nodes: Object.entries(i.fields ?? {}).map(([name, value]) => ({ name: value, field: { name } })) } } : {}),
+      // assignees: ['dennis-factory'], the logins the issue is assigned to.
+      ...(/\bassignees\(/.test(query) ? { assignees: { nodes: (i.assignees ?? []).map((login) => ({ login })) } } : {}),
       ...(/\bblockedBy\(/.test(query) ? { blockedBy: { nodes: (i.blockedBy ?? []).map((n) => ({ number: n, state: s.items.find((x) => x.number === n)?.state ?? 'OPEN', repository: { nameWithOwner: `${field('owner')[0]}/${field('name')[0]}` } })) } } : {}),
       ...(i.kind === 'pr' ? {
         headRefName: i.headRefName, headRepository: i.headRepo ? { nameWithOwner: i.headRepo } : null,
@@ -117,6 +127,11 @@ try {
       mergedAt: i.state === 'MERGED' ? (i.mergedAt ?? now()) : null, title: i.title, body: i.body ?? null })).join('\n');
     // GitHub's draft flag, which the cockpit's stats read.
     out = out.split('\n').filter(Boolean).map((l) => JSON.stringify({ ...JSON.parse(l), draft: !!item(JSON.parse(l).number).isDraft })).join('\n');
+  } else if (pos[0] === 'api' && !opt.method && opt.paginate && opt.jq === PULLS_AUTHOR_JQ && /^repos\/[^/]+\/[^/]+\/pulls\?state=all&per_page=100$/.test(pos[1])) {
+    // As PULLS_JQ, with who opened each pull request.
+    out = s.items.filter((i) => i.kind === 'pr').map((i) => JSON.stringify({ number: i.number, author: i.author, ref: i.headRefName, repo: i.headRepo ?? null,
+      state: i.state === 'OPEN' ? 'open' : 'closed', merged: i.state === 'MERGED', at: i.createdAt ?? now(),
+      mergedAt: i.state === 'MERGED' ? (i.mergedAt ?? now()) : null, title: i.title, body: i.body ?? null, draft: !!i.isDraft })).join('\n');
   } else if (pos[0] === 'api' && !opt.method && opt.paginate && opt.jq === COMMENTS_JQ && /^repos\/[^/]+\/[^/]+\/issues\/comments\?per_page=100$/.test(pos[1])) {
     // Review comments (with a path) live elsewhere on GitHub, so this list leaves them out.
     out = s.items.flatMap((i) => i.comments.filter((c) => !c.path).map((c) => JSON.stringify({ author: c.author, body: c.body, at: c.at, on: i.number }))).join('\n');
@@ -205,6 +220,8 @@ try {
     out = JSON.stringify(s.items.filter((i) => i.kind === 'issue').sort((a, b) => b.number - a.number).slice(0, limit).map((i) => ({ number: i.number, title: i.title })));
   } else unsupported();
 
+  s.login = person;
+  if (own) for (const k of Object.keys(top)) { own[k] = s[k]; s[k] = top[k]; }
   replaceFile(file, JSON.stringify(s, null, 1)); // readers never see a half-written file
 } finally { rmSync(lockFile, { force: true }); }
 if (delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);

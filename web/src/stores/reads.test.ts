@@ -28,15 +28,27 @@ test('a run that ends makes the history on screen read again', async () => {
 test("a run that ends marks the list and its issue's history out of date, not other issues", async () => {
   const reads = useReadsStore();
   const live = useCockpitStore();
-  for (const key of ['/api/history', '/api/history/5', '/api/history/6']) await reads.read(key, good(key));
+  for (const key of ['/api/history', '/api/history/score-pad/5', '/api/history/score-pad/6']) await reads.read(key, good(key));
   live.receive(state([makeRun({ issue: 5 }), makeRun({ issue: 6 })]));
   await flushPromises();
   live.receive(state([makeRun({ issue: 6 })]));
   await flushPromises();
   expect(reads.entries['/api/history'].stale).toBe(true);
-  expect(reads.entries['/api/history/5'].stale).toBe(true);
-  expect(reads.entries['/api/history/6'].stale).toBe(false);
-  expect(reads.entries['/api/history/5'].data).toBe('/api/history/5');
+  expect(reads.entries['/api/history/score-pad/5'].stale).toBe(true);
+  expect(reads.entries['/api/history/score-pad/6'].stale).toBe(false);
+  expect(reads.entries['/api/history/score-pad/5'].data).toBe('/api/history/score-pad/5');
+});
+
+test("a run that ends in one target marks that target's history of the issue out of date, not the other's", async () => {
+  const reads = useReadsStore();
+  const live = useCockpitStore();
+  for (const key of ['/api/history/web/5', '/api/history/api/5']) await reads.read(key, good(key));
+  live.receive(state([makeRun({ issue: 5, target: 'web' }), makeRun({ issue: 5, target: 'api' })]));
+  await flushPromises();
+  live.receive(state([makeRun({ issue: 5, target: 'api' })]));
+  await flushPromises();
+  expect(reads.entries['/api/history/web/5'].stale).toBe(true);
+  expect(reads.entries['/api/history/api/5'].stale).toBe(false);
 });
 
 test('data not on screen is not read again when a run ends', async () => {

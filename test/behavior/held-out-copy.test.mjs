@@ -10,7 +10,7 @@ import { gate, clean, implement, settled, polls } from './steps.mjs';
 import { tempDir } from '../fakes/tmp.mjs';
 import { WINDOWS } from '../fakes/platform.mjs';
 
-// The fake bwrap ignores binds, so this needs the real one. On Windows the copy is made without bwrap (ADR 0013).
+// The fake bwrap ignores binds, so this needs the real one. On Windows the copy is made without bwrap (ADR 0014).
 const bwrapWorks = !WINDOWS && (() => { try { execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 const real = { skip: WINDOWS || bwrapWorks ? false : 'bwrap probe failed on this machine' };
 

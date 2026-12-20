@@ -207,6 +207,51 @@ describe('run.verifyAndPush when the push fails', () => {
 });
 
 // The item and worktree helpers: each wraps one gh or ws method with the run's target or worktree.
+describe('run.verifyAndPush when its target halts', () => {
+  const why = 'listWorktrees failed';
+  // A run that notes its check runs and pushes.
+  function halting(ws = {}) {
+    const did = [];
+    const o = opened({ ...issue }, [], { push: async () => { did.push('push'); }, ...ws });
+    o.run.deps.runChecks = async () => { did.push('checks'); return { ok: true }; };
+    return { ...o, did };
+  }
+  const stops = (run) => assert.rejects(run.verifyAndPush(), (e) => e instanceof Error && e.message === why);
+
+  test('before its checks: starts none and pushes nothing', async () => {
+    let asked = 0;
+    const { run, did } = halting({ preparePush: async () => { asked++; return { sha: 'abc' }; } });
+    await run.board.halt(why);
+    await stops(run);
+    assert.equal(asked, 0);
+    assert.deepEqual(did, []);
+  });
+
+  test('while it waits for a check slot: gives the slot up without running the checks', async () => {
+    const { run, did } = halting();
+    run.deps.checkSlots = async (fn, onWait) => { onWait(); await run.board.halt(why); return fn(); };
+    await stops(run);
+    assert.deepEqual(did, []);
+  });
+
+  test('during its checks: pushes nothing and leaves auto-merge alone', async () => {
+    const { run, did } = halting();
+    run.deps.runChecks = async () => { did.push('checks'); await run.board.halt(why); return { ok: true }; };
+    run.deps.gh.disableAutoMerge = async () => { did.push('auto-merge off'); };
+    Object.assign(run.item, { kind: 'pr', autoMerge: true });
+    await assert.rejects(run.verifyAndPush({ noAutoMerge: true }), (e) => e instanceof Error && e.message === why);
+    assert.deepEqual(did, ['checks']);
+  });
+
+  test('while it waits to push again: does not push again', async () => {
+    let pushes = 0;
+    const { run } = halting({ push: async () => { pushes++; throw new Error('remote: Internal Server Error'); } });
+    run.deps.sleep = () => run.board.halt(why);
+    await stops(run);
+    assert.equal(pushes, 1);
+  });
+});
+
 describe('run helpers', () => {
   // A run on pull request 7 of issue 3, whose gh and ws methods record their calls.
   function recorded() {

@@ -20,7 +20,10 @@ const heights = computed(() => percentOfMost(props.stats.costByDay.map((d) => d.
     <div class="head">
       <h2>Cost per day</h2>
       <span class="grow" />
-      <span class="mono tot">{{ money(stats.totals.costUsd) }}</span>
+      <span
+        class="mono tot"
+        title="What the runs cost in this period: an estimate at API list price, not your bill"
+      >{{ money(stats.totals.costUsd) }}</span>
       <span class="faint n">{{ stats.days }} days</span>
     </div>
     <div

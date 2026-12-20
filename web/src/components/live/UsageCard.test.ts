@@ -1,7 +1,10 @@
-import { mount } from '@vue/test-utils';
-import { expect, test } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia } from 'pinia';
+import { afterEach, expect, test, vi } from 'vitest';
 import { makeRun } from './fixtures';
 import UsageCard from './UsageCard.vue';
+
+afterEach(() => vi.unstubAllGlobals());
 
 const value = (card: ReturnType<typeof mount>, term: string) =>
   card.findAll('.u-grid > div').find((d) => d.find('dt').text() === term)?.find('dd').text();
@@ -49,8 +52,52 @@ test('after switching runs, a change of the same run flashes again', async () =>
 
 test('the cost and the cached share explain themselves on hover', () => {
   const card = mount(UsageCard, { props: { run: makeRun() } });
-  expect(card.find('[data-u=cost]').attributes('title')).toBe('What the run has cost so far, estimated');
+  expect(card.find('[data-u=cost]').attributes('title')).toBe('What the run has cost so far: an estimate at API list price, not your bill');
   expect(card.findAll('.u-grid > div').map((d) => d.attributes('title'))).toEqual([
     'Input tokens', 'Share of input tokens read from the cache', 'Output tokens', 'Agent sessions started',
   ]);
+});
+
+const refusals = Array.from({ length: 3 }, () => ({ stage: 'review', session: 'review', tool: 'Read', input: '/tmp/x/web.diff', reason: 'Not allowed.' }));
+
+test('a click on "3 denied" opens the list of the run\'s refused calls, and the next one closes it', async () => {
+  const urls: string[] = [];
+  vi.stubGlobal('fetch', (url: string) => {
+    urls.push(url);
+    return Promise.resolve(new Response(JSON.stringify({ refusals })));
+  });
+  const card = mount(UsageCard, { props: { run: makeRun({ denials: 3 }) }, global: { plugins: [createPinia()] } });
+  const button = card.find('.denied button');
+  expect(button.attributes('aria-expanded')).toBe('false');
+  expect(urls).toEqual([]);
+  await button.trigger('click');
+  await flushPromises();
+  expect(urls).toEqual(['/api/runs/score-pad/7/refusals']);
+  expect(button.attributes('aria-expanded')).toBe('true');
+  expect(card.findAll('[data-refusals] li')).toHaveLength(1);
+  const row = card.find('[data-refusals] li').text();
+  for (const part of ['Read', '×3', '/tmp/x/web.diff', 'review session', 'Not allowed.']) expect(row).toContain(part);
+  await button.trigger('click');
+  expect(card.find('[data-refusals]').exists()).toBe(false);
+});
+
+test('an open list is read again when the run counts another refusal', async () => {
+  let n = 1;
+  vi.stubGlobal('fetch', () => Promise.resolve(new Response(JSON.stringify({ refusals: refusals.slice(0, n) }))));
+  const card = mount(UsageCard, { props: { run: makeRun({ denials: 1 }) }, global: { plugins: [createPinia()] } });
+  await card.find('.denied button').trigger('click');
+  await flushPromises();
+  expect(card.find('[data-refusals]').text()).not.toContain('×');
+  n = 3;
+  await card.setProps({ run: makeRun({ denials: 3 }) });
+  await flushPromises();
+  expect(card.find('[data-refusals]').text()).toContain('×3');
+});
+
+test('a list that could not be read says why', async () => {
+  vi.stubGlobal('fetch', () => Promise.resolve(new Response(JSON.stringify({ error: '#7 has no run logs' }), { status: 404 })));
+  const card = mount(UsageCard, { props: { run: makeRun({ denials: 1 }) }, global: { plugins: [createPinia()] } });
+  await card.find('.denied button').trigger('click');
+  await flushPromises();
+  expect(card.find('[role=alert]').text()).toBe('Could not load the list: #7 has no run logs');
 });

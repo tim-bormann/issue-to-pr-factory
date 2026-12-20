@@ -17,6 +17,8 @@ export function fakeView(over = {}, sha = BASE) {
     diff: async () => '',
     patches: async () => '',
     messages: async () => ['Fix undo'],
+    binaryPatches: async () => '',
+    blob: async (_id) => null,
     ...over,
   };
 }

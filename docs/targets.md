@@ -1,7 +1,23 @@
 [← Back to the README](../README.md)
 
 ## Targets
-One file per repo in `targets/`, on top of the shared defaults in `config.mjs` and your `local.mjs`:
+One file per repo in `targets/`. One factory serves them all (see [*Use*](../README.md#use)).
+
+A target's settings come in layers, each over the one before: the shared defaults (`config.mjs` and `lib/settings.mjs`), the top of `local.mjs`, the target file, the target's part of `targets` in `local.mjs`, and `local.web.json`, what you changed on the cockpit page. With `npm run start:local`, the `local` block goes over the files, and its model and budget over `local.web.json` too.
+
+```js
+// local.mjs
+export default {
+  owner: 'your-github-login',
+  targets: { 'my-app': { autoMerge: true }, 'my-site': { paused: true } },
+};
+```
+
+A name in `targets` with no file in `targets/` stops the factory at start, so a typo cannot drop a protection.
+
+**Factory-wide**, set at the top of `local.mjs`: `owner`, `ownerName`, `bot`, `pollSec`, `maxParallel`, `maxParallelChecks`, `webPort`, `webHost`, `webToken` and `local`. There is one process, one Claude plan and one cockpit, so they cannot differ per target. In a target file or a target's part they give a warning, and still apply, while one target is served; serving several, the factory does not start and names the file and the key.
+
+**Per target**: everything else in [Settings you change](settings.md) (models, turns, time limits, budget), `approvers`, and these fields, each in the target file or its part of `local.mjs`:
 
 | Field | Example (a web app) |
 |---|---|
@@ -17,10 +33,11 @@ One file per repo in `targets/`, on top of the shared defaults in `config.mjs` a
 | `runtimeRead` — home folders everything may read: the Node install. Default `['~/.nvm']`; usually set in `local.mjs`, since it is about your machine | `['~/.local/share/fnm']` |
 | `sandboxRead` — extra home folders agents, setup and checks may read | `['~/.cache/ms-playwright']` |
 | `setupWrite` — caches setup may write; keep them in `{runDir}`, never your own (`~/.npm`) | `['{runDir}/npm-cache']` |
-| `privateSources` - private git repositories setup takes dependencies from, each with the way it is brought in, since setup has none of your credentials (ADR 0012). `via: 'mirror'`: the factory keeps a bare mirror in `runs/<target>/sources/`, fetches it with your login before each setup, and points setup's git at it. `via: 'token'`: setup's git gets the token in `setupTokenFile` for that URL only; its host must be in `setupHosts`. From the settings files only, never the page. Default `[]` | `[{ url: 'https://github.com/you/private-lib', via: 'mirror' }]` |
+| `privateSources` - private git repositories setup takes dependencies from, each with the way it is brought in, since setup has none of your credentials (ADR 0013). `via: 'mirror'`: the factory keeps a bare mirror in `runs/<target>/sources/`, fetches it with your login before each setup, and points setup's git at it. `via: 'token'`: setup's git gets the token in `setupTokenFile` for that URL only; its host must be in `setupHosts`. From the settings files only, never the page. Default `[]` | `[{ url: 'https://github.com/you/private-lib', via: 'mirror' }]` |
 | `setupTokenFile` - the file holding a read-only token for the `privateSources` with `via: 'token'`; make it for those repositories only. Usually set in `local.mjs`, since it is about your machine. Default `null` | `'~/.config/factory/setup-token'` |
-| `autoMerge` — *experimental*. Hand small, simple, cleanly reviewed pull requests to GitHub's auto-merge (see [*How a run works*](how-a-run-works.md)). Needs `heldOutChecks` and `testFiles`; without both nothing is auto-merged. Off unless set; turn it on in `local.mjs` | `true` |
-| `local` — used only with `npm run start:local <target>` (a bare `npm start <target> --local` runs on Claude: npm drops the flag): `baseUrl` of an Anthropic-compatible server and `model`; anything else in it (`gateModel`, `maxParallel`, …) goes over the target. Its model and budget (`maxBudgetUsd: null`) also win over the cockpit's `local.web.json`, and the page cannot change them in local mode. Set it in `local.mjs`. Known to work: lemonade with `Qwen3-Coder-30B-A3B-Instruct-GGUF`; it sends no token counts while streaming, so its sessions show `local, no token counts`. Ollama, llama.cpp or LiteLLM may count. A local run shows `local`, never a `≈ $` cost | `{ baseUrl: 'http://localhost:11434', model: 'qwen3-coder' }` |
+| `paused` — only in the target's part of `local.mjs`: a bare `npm start` leaves the target out, and the start line says so. `npm start -- <target>` serves it anyway | `true` |
+| `autoMerge` — *experimental*. Hand small, simple, cleanly reviewed pull requests to GitHub's auto-merge (see [*How a run works*](how-a-run-works.md)). Needs `heldOutChecks` and `testFiles`; without both nothing is auto-merged. Off unless set; turn it on in `local.mjs`, for one target in its part of `targets` | `true` |
+| `local` — factory-wide; used only with `npm run start:local`, which serves every target (or those named) on it (a bare `npm start --local` runs on Claude: npm drops the flag): `baseUrl` of an Anthropic-compatible server and `model`; anything else in it (`gateModel`, `maxParallel`, …) goes over the target. Its model and budget (`maxBudgetUsd: null`) also win over the cockpit's `local.web.json`, and the page cannot change them in local mode. Set it in `local.mjs`. Known to work: lemonade with `Qwen3-Coder-30B-A3B-Instruct-GGUF`; it sends no token counts while streaming, so its sessions show `local, no token counts`. Ollama, llama.cpp or LiteLLM may count. A local run shows `local`, never a `≈ $` cost | `{ baseUrl: 'http://localhost:11434', model: 'qwen3-coder' }` |
 
 Placeholders, and where each one works:
 
@@ -39,4 +56,4 @@ To add a repo, follow [*Getting started*](../README.md#getting-started). Missing
 ## Startup warnings
 - `` warning: `spec/` is in targets/<name>.mjs but not on main — update the target file `` — the target file no longer matches the repo; a protection or test folder does nothing until you fix it.
 - `` warning: setup runs with the full network: set `setupHosts` in targets/<name>.mjs to the hosts it needs (ADR 0008) `` — the target has `setup` but no `setupHosts`, so setup can reach any host until you list the ones it needs.
-- `` warning: setup gets the token in setupTokenFile for <urls>: setup's code, which nobody has read, can read it and send it to the hosts it may reach (ADR 0012) `` - a private source has `via: 'token'`. Keep the token read-only, for those repositories only, and `setupHosts` short; a mirror needs no token.
+- `` warning: setup gets the token in setupTokenFile for <urls>: setup's code, which nobody has read, can read it and send it to the hosts it may reach (ADR 0013) `` - a private source has `via: 'token'`. Keep the token read-only, for those repositories only, and `setupHosts` short; a mirror needs no token.

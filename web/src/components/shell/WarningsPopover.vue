@@ -4,8 +4,10 @@ import { onMounted, onUnmounted } from 'vue';
 import AppIcon from '../base/AppIcon.vue';
 import BaseButton from '../base/BaseButton.vue';
 import BaseCard from '../base/BaseCard.vue';
+import RepoTag from '../base/RepoTag.vue';
 
-defineProps<{ warnings: string[] }>();
+// `targets` names the target each warning is about, at the same place; null for the factory's own. Left out while one is served.
+withDefaults(defineProps<{ warnings: string[]; targets?: (string | null)[] }>(), { targets: () => [] });
 const open = defineModel<boolean>('open', { default: false });
 
 function onKey(e: KeyboardEvent) {
@@ -35,13 +37,17 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
         Close
       </BaseButton>
     </div>
-    <div
+    <template
       v-for="(w, i) in warnings"
       :key="i"
-      class="w"
     >
-      <AppIcon name="warn" /><span>{{ w }}</span>
-    </div>
+      <div class="w">
+        <AppIcon name="warn" /><span><RepoTag
+          v-if="targets[i]"
+          :target="targets[i]"
+        /> {{ w }}</span>
+      </div>
+    </template>
   </BaseCard>
 </template>
 

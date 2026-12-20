@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Run } from '../../types';
@@ -101,7 +101,20 @@ test('the stage chip, the step kind and the usage line explain themselves on hov
   expect(card.find('.rc-top .chip').attributes('title')).toBe('The stage this run is in');
   expect(card.find('.now .chip').attributes('title')).toBe('A step the factory runs itself, no agent');
   expect(card.findAll('.uline span').map((s) => s.attributes('title'))).toEqual([
-    'What the run has cost so far, estimated', 'Input tokens', 'Share of input tokens read from the cache', 'Output tokens',
+    'What the run has cost so far: an estimate at API list price, not your bill', 'Input tokens', 'Share of input tokens read from the cache', 'Output tokens',
     'Agent sessions started', 'Tool calls the agent was denied',
   ]);
+});
+
+test('a click on the denied count opens the list of refused calls under the usage line', async () => {
+  vi.stubGlobal('fetch', () => Promise.resolve(new Response(JSON.stringify({
+    refusals: [{ stage: 'implement', session: 'implement', tool: 'Write', input: '/tmp/x/edit.py', reason: null }],
+  }))));
+  const card = mountCard(makeRun({ denials: 1 }));
+  await card.find('.uline button').trigger('click');
+  await flushPromises();
+  expect(card.find('[data-refusals]').text()).toContain('/tmp/x/edit.py');
+  expect(card.find('[data-refusals]').text()).toContain('the log gives no reason');
+  vi.unstubAllGlobals();
+  expect(mountCard(makeRun()).find('.uline button').exists()).toBe(false);
 });

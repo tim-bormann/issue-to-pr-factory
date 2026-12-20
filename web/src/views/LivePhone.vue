@@ -12,12 +12,19 @@ import LiveEmpty from '../components/live/LiveEmpty.vue';
 import PhoneRunCard from '../components/live/PhoneRunCard.vue';
 import FactoryStop from '../components/shell/FactoryStop.vue';
 import WarningsPopover from '../components/shell/WarningsPopover.vue';
-import { useCockpitStore } from '../stores/cockpit';
-import { useInboxStore } from '../stores/inbox';
+import { runKey, useCockpitStore } from '../stores/cockpit';
+import { useShownInbox } from '../composables/useShownInbox';
+import { itemKey, useInboxStore } from '../stores/inbox';
+import { useRepoLink } from '../composables/useRepoLink';
+import { useReposStore } from '../stores/repos';
 
 const store = useCockpitStore();
-const runs = computed(() => store.runningOldestFirst);
 const inbox = useInboxStore();
+const repos = useReposStore();
+const link = useRepoLink();
+// What the repo filter keeps.
+const shown = useShownInbox();
+const runs = shown.running;
 const warnings = computed(() => store.state?.warnings ?? []);
 const warnOpen = ref(false);
 /** An inbox was read, so the page knows what waits (not while it loads or could never be read). */
@@ -27,7 +34,7 @@ const known = computed(() => inbox.inbox !== null);
 const head = computed(() => {
   if (store.connection === 'offline') return { text: 'Factory offline', tone: 'idle', sub: 'reconnecting…' } as const;
   if (store.halted) return { text: 'Halted', tone: 'fail', sub: `factory ${store.state?.phase}` } as const;
-  return { text: 'All fine', tone: 'run', sub: inbox.count || !known.value ? '' : 'nothing waits for you' } as const;
+  return { text: 'All fine', tone: 'run', sub: shown.count.value || !known.value ? '' : 'nothing waits for you' } as const;
 });
 </script>
 
@@ -64,7 +71,7 @@ const head = computed(() => {
         </div>
         <div data-count="waiting">
           <div class="mono n wait">
-            {{ known ? inbox.count : '—' }}
+            {{ known ? shown.count.value : '—' }}
           </div>
           <div class="faint n-l">
             wait for you
@@ -72,7 +79,7 @@ const head = computed(() => {
         </div>
         <div data-count="queued">
           <div class="mono n">
-            {{ known ? inbox.queued.length : '—' }}
+            {{ known ? shown.queued.value.length : '—' }}
           </div>
           <div class="faint n-l">
             queued
@@ -99,6 +106,7 @@ const head = computed(() => {
     <WarningsPopover
       v-model:open="warnOpen"
       :warnings="warnings"
+      :targets="repos.several ? store.state?.warningTargets : []"
     />
     <section
       class="list"
@@ -107,15 +115,15 @@ const head = computed(() => {
       <div class="sec-h">
         <h2>Waits for you</h2>
         <RouterLink
-          to="/inbox"
+          :to="link('/inbox')"
           class="dim all"
         >
-          all{{ known ? ` ${inbox.count}` : '' }}
+          all{{ known ? ` ${shown.count.value}` : '' }}
         </RouterLink>
       </div>
       <InboxCard
-        v-for="entry in inbox.items.slice(0, 2)"
-        :key="`${entry.kind}-${entry.item.number}`"
+        v-for="entry in shown.items.value.slice(0, 2)"
+        :key="`${entry.kind}-${itemKey(entry.item)}`"
         :entry="entry"
         compact
       />
@@ -128,7 +136,7 @@ const head = computed(() => {
         v-else-if="inbox.unread"
         :error="inbox.error ?? ''"
       />
-      <InboxEmpty v-else-if="!inbox.count" />
+      <InboxEmpty v-else-if="!shown.count.value" />
     </section>
     <section
       class="list"
@@ -140,7 +148,7 @@ const head = computed(() => {
       </div>
       <PhoneRunCard
         v-for="run in runs"
-        :key="run.issue"
+        :key="runKey(run)"
         :run="run"
       />
       <LiveEmpty v-if="!runs.length" />

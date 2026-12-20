@@ -43,6 +43,15 @@ test('every user shares one timer, which stops when the last one leaves', () => 
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test('a new user reads the time at once, not the last tick', () => {
+  const a = mount(Clock, { global: { plugins: [pinia] } });
+  vi.setSystemTime(190_000);
+  const b = mount(Clock, { global: { plugins: [pinia] } });
+  expect(b.text()).toBe('190000');
+  a.unmount();
+  b.unmount();
+});
+
 test('offline, the clock stays at the time the state froze', async () => {
   const clock = mount(Clock, { global: { plugins: [pinia] } });
   useCockpitStore().lost();

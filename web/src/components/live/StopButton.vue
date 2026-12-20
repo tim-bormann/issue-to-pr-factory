@@ -7,7 +7,7 @@ import BaseButton from '../base/BaseButton.vue';
 import BaseCard from '../base/BaseCard.vue';
 import { useToasts } from '../../composables/useToasts';
 
-const props = withDefaults(defineProps<{ issue: number; small?: boolean }>(), { small: false });
+const props = withDefaults(defineProps<{ target: string; issue: number; small?: boolean }>(), { small: false });
 
 const { toast } = useToasts();
 const open = ref(false);
@@ -25,7 +25,7 @@ async function toggle() {
 async function confirm() {
   if (busy.value) return;
   busy.value = true;
-  const r = await call('POST /api/runs/:issue/stop', { issue: props.issue });
+  const r = await call('POST /api/runs/:target/:issue/stop', { target: props.target, issue: props.issue });
   busy.value = false;
   open.value = false;
   if (r.ok) toast({ text: `#${props.issue} stopped`, icon: 'pause', tone: 'wait' });

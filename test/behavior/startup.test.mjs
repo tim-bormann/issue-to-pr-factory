@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { world } from './world.mjs';
-import { polls } from './steps.mjs';
+import { polls, gate, clean, implement } from './steps.mjs';
 import { config } from '../../config.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -90,4 +90,26 @@ test('startup warns when setup gets a token for a private source, and not withou
       f.signal('SIGINT'); await f.exited;
     } finally { w.close(); }
   }
+});
+
+test('lines about the target or its issues start with the target, the factory\'s own lines do not', async () => {
+  const w = await world({ labels: false, settings: { testDirs: ['test/', 'spec/'] } });
+  try {
+    const n = w.issue({ labels: ['agent:implement'] });
+    w.script(n, [gate(90), implement({ 'src/a.js': 'export const a = 2;\n' }, 'Change a'), clean]);
+    const f = w.start();
+    await w.until(() => /implement done in /.test(f.output()), 20000, 'the done line');
+    f.signal('SIGINT'); await f.exited;
+    const lines = f.output().split('\n').map((l) => l.replace(/^\d\d:\d\d:\d\d +/, ''));
+    const has = (re) => assert.ok(lines.some((l) => re.test(l)), `${re} in\n${f.output()}`);
+    has(new RegExp(`^demo #${n} +│ ▶ implement started`));
+    has(new RegExp(`^demo #${n} +│ ✔ implement done in `));
+    has(/^⚠ demo warning: `spec\/` is in targets\/demo\.mjs but not on master/);
+    has(/^⚠ demo warning: targets\/demo\.mjs sets pollSec, which is the factory's for every target: set it in local\.mjs$/);
+    has(/^demo created label backlog$/);
+    has(/^🏭 factory started for /);
+    has(/^(0 eligible|1 running)/);
+    has(/^🏭 stopped$/);
+    assert.deepEqual(lines.filter((l) => /^(\S+ )?#\d/.test(l) && !l.startsWith('demo ')), []);
+  } finally { w.close(); }
 });

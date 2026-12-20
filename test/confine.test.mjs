@@ -213,7 +213,7 @@ test('a target without runtimeRead or sandboxRead builds its read list without t
   assert.deepEqual(Object.keys(r).sort(), ['code', 'stderr', 'stdout', 'stopped', 'timedOut']);
 });
 
-// runConfined on Windows, where nothing is confined (ADR 0013): what it gives a run, shown here on any system.
+// runConfined on Windows, where nothing is confined (ADR 0014): what it gives a run, shown here on any system.
 // The child reads each variable itself: on Windows HTTPS_PROXY and https_proxy are one variable.
 const SHOWN = ['PATH', 'MY_VAR', 'CI', 'EXTRA', 'GIT_AUTHOR_NAME', 'FACTORY_SENTINEL_SECRET', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'npm_config_proxy', 'NODE_USE_ENV_PROXY'];
 const shown = `console.log(JSON.stringify({ cwd: process.cwd(), env: Object.fromEntries(${JSON.stringify(SHOWN)}.map((k) => [k, process.env[k]]).filter(([, v]) => v !== undefined)) }))`;
@@ -402,27 +402,27 @@ test("inside the held-out checks the working folder has the worktree's path and 
 });
 
 // A rule that picks the identity by the remote (as for several GitHub owners) reaches the factory's commits:
-// resolved in the factory's own clone, never only from the global user.name and user.email.
-test("resolveGitIdentity gives the identity git's rules pick for the clone's remote, and none for another remote", async () => {
+// resolved in each target's own clone, never only from the global user.name and user.email. One factory serves
+// several targets, so each keeps its own, by its run folder; anything else gets the global one.
+test("resolveGitIdentity gives each target the identity git's rules pick for its clone's remote, kept by its run folder", async () => {
   const home = tempDir('home-');
   const ruled = join(home, 'owner.gitconfig');
   writeFileSync(ruled, '[user]\n\tname = Acme Owner\n\temail = owner@acme.invalid\n');
-  writeFileSync(join(home, '.gitconfig'), `[includeIf "hasconfig:remote.*.url:https://github.com/acme/**"]\n\tpath = ${ruled.replaceAll('\\', '/')}\n`); // a backslash would be an escape in a git config value
-  const clones = {};
+  writeFileSync(join(home, '.gitconfig'), `[user]\n\tname = Me\n\temail = me@example.invalid\n[includeIf "hasconfig:remote.*.url:https://github.com/acme/**"]\n\tpath = ${ruled.replaceAll('\\', '/')}\n`); // a backslash would be an escape in a git config value
+  const runDirs = { ours: join(home, 'runs', 'ours'), other: join(home, 'runs', 'other') };
   for (const [name, url] of [['ours', 'https://github.com/acme/app.git'], ['other', 'https://github.com/someone/app.git']]) {
-    clones[name] = join(home, name);
-    await run('git', ['init', '-q', '--bare', clones[name]]);
-    await run('git', ['-C', clones[name], 'remote', 'add', 'origin', url]);
+    await run('git', ['init', '-q', '--bare', join(runDirs[name], 'upstream.git')]);
+    await run('git', ['-C', join(runDirs[name], 'upstream.git'), 'remote', 'add', 'origin', url]);
   }
-  const code = "const { resolveGitIdentity, gitIdentityEnv } = await import(process.argv[1]); const r = await resolveGitIdentity(process.argv[2]); console.log(JSON.stringify([r, await gitIdentityEnv()]));";
-  const resolve = async (dir) => {
-    const r = await run(process.execPath, ['--input-type=module', '-e', code, new URL('../lib/confine.mjs', import.meta.url).href, dir], {
-      env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' }, inheritEnv: false,
-    });
-    return JSON.parse(r.stdout);
-  };
-  const owner = { GIT_AUTHOR_NAME: 'Acme Owner', GIT_AUTHOR_EMAIL: 'owner@acme.invalid', GIT_COMMITTER_NAME: 'Acme Owner', GIT_COMMITTER_EMAIL: 'owner@acme.invalid' };
-  assert.deepEqual(await resolve(clones.ours), [owner, owner]);
-  const none = { GIT_AUTHOR_NAME: '', GIT_AUTHOR_EMAIL: '', GIT_COMMITTER_NAME: '', GIT_COMMITTER_EMAIL: '' };
-  assert.deepEqual(await resolve(clones.other), [none, none]);
+  const code = `const { resolveGitIdentity, gitIdentityEnv } = await import(process.argv[1]);
+    const [ours, other, elsewhere] = process.argv.slice(2);
+    const clone = (runDir) => runDir + '/upstream.git';
+    const got = [await resolveGitIdentity(clone(ours), ours), await resolveGitIdentity(clone(other), other)];
+    console.log(JSON.stringify([...got, await gitIdentityEnv(ours), await gitIdentityEnv(other + '/'), await gitIdentityEnv(), await gitIdentityEnv(elsewhere)]));`;
+  const r = await run(process.execPath, ['--input-type=module', '-e', code, new URL('../lib/confine.mjs', import.meta.url).href, runDirs.ours, runDirs.other, join(home, 'elsewhere')], {
+    env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' }, inheritEnv: false,
+  });
+  const id = (name, email) => ({ GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email });
+  const owner = id('Acme Owner', 'owner@acme.invalid'), me = id('Me', 'me@example.invalid');
+  assert.deepEqual(JSON.parse(r.stdout || '[]'), [owner, me, owner, me, me, me], r.stderr);
 });

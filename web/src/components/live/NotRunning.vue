@@ -1,9 +1,12 @@
-<!-- not in the prototype: /run/<n> for an issue whose run is not running -->
+<!-- not in the prototype: /run/<target>/<n> for an issue whose run is not running -->
 <script setup lang="ts">
 import AppIcon from '../base/AppIcon.vue';
 import BaseCard from '../base/BaseCard.vue';
+import { useRepoLink } from '../../composables/useRepoLink';
 
-defineProps<{ issue: number }>();
+// `target`: the issue's target, when the URL names it.
+defineProps<{ issue: number; target?: string }>();
+const link = useRepoLink();
 </script>
 
 <template>
@@ -12,7 +15,7 @@ defineProps<{ issue: number }>();
       <AppIcon name="tag" />
     </div>
     <b>#{{ issue }} is not running.</b>
-    <RouterLink :to="`/history/${issue}`">
+    <RouterLink :to="link(target === undefined ? `/history/${issue}` : `/history/${encodeURIComponent(target)}/${issue}`)">
       See its history
     </RouterLink>
     <slot />

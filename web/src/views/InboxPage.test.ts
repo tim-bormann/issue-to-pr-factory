@@ -46,7 +46,7 @@ const shown = (page: Awaited<ReturnType<typeof mountPage>>) => page.findAllCompo
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   vi.setSystemTime(Date.parse('2026-12-03T13:00:00Z'));
-  routes = { 'GET /api/items/:n/setup-diff': ok({ sha: 'a1b2c3d', files: [], diff: '' }) };
+  routes = { 'GET /api/items/:target/:n/setup-diff': ok({ sha: 'a1b2c3d', files: [], diff: '' }) };
   callsOf = fakeCall(call, routes);
   width(1440);
 });

@@ -19,7 +19,7 @@ function root(targets) {
 }
 const STOP = stopped('implement', 'A check failed.', 'agent:needs-human');
 const item = (number, o = {}) => ({ number, kind: 'issue', title: `Item ${number}`, body: `Body ${number}`, labels: ['agent:needs-human'], headRef: null,
-  comments: [{ author: 'me', body: STOP, at: '2026-11-01T10:00:00Z' }], ...o });
+  comments: [{ author: 'me', body: STOP, at: '2026-11-01T10:00:00Z' }], assignees: ['me'], ...o });
 const fakeGh = (byRepo) => ({
   listCandidates: async (cfg) => {
     if (!byRepo[cfg.repo]) throw new Error('gh cannot reach the repo');
@@ -79,4 +79,12 @@ test('run as a script with an unknown target, it fails and says why', () => {
   const r = spawnSync(process.execPath, [script, 'no-such-target'], { encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /inbox cannot run: unknown target "no-such-target"/);
+});
+
+test("with bot in local.mjs, the stop is the bot's comment, though gh runs as the person", async () => {
+  const r = root({ one: 'me/one' });
+  writeFileSync(join(r, 'local.mjs'), "export default { bot: 'me-factory' };\n");
+  const byBot = item(1, { assignees: ['me-factory'], comments: [{ author: 'me-factory', body: STOP, at: '2026-11-01T10:00:00Z' }, { author: 'me', body: 'do X', at: '2026-11-01T11:00:00Z' }] });
+  const { report } = await runInbox(['one'], { factoryRoot: r, gh: fakeGh({ 'me/one': [byBot, item(2, { assignees: ['me-factory'] })] }), remote: remote('') });
+  assert.deepEqual(report[0].stops.map((s) => [s.number, s.stop, s.answers]), [[1, STOP, ['do X']], [2, null, []]]);
 });

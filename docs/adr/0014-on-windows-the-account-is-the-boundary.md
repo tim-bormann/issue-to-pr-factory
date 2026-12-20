@@ -1,6 +1,6 @@
-# 13. On Windows the factory's own account is the boundary
+# 14. On Windows the factory's own account is the boundary
 
-Date: 2026-12-17 · Status: accepted
+Date: 2026-12-17 · Status: accepted · Numbered 0013 in this fork until upstream took 0012 and private sources moved to 0013
 
 ## Context
 

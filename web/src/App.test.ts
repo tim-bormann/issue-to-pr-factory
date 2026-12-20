@@ -290,6 +290,21 @@ test('the tab title is Cockpit before the first live state, then the repo and ho
   app.unmount();
 });
 
+test('the inbox is read again after a poll and when a run starts or ends, not on each agent step', async () => {
+  const app = mountApp();
+  const refresh = vi.spyOn(useInboxStore(), 'refresh');
+  const after = async (over: object) => {
+    receive(over);
+    await app.vm.$nextTick();
+    return refresh.mock.calls.length;
+  };
+  expect(await after({ nextCheckAt: 1000 })).toBe(1);
+  expect(await after({ nextCheckAt: 1000, runs: [running] })).toBe(2);
+  expect(await after({ nextCheckAt: 1000, runs: [{ ...running, step: 'Read a.ts', lastStepAt: 5 }] })).toBe(2);
+  expect(await after({ nextCheckAt: 2000, runs: [running] })).toBe(3);
+  expect(await after({ nextCheckAt: 2000, runs: [{ ...running, status: 'parked', endedAt: 9 }] })).toBe(4);
+});
+
 test('the icon shows the waiting mark while the inbox has items', async () => {
   let body = oneReady;
   vi.stubGlobal('fetch', () => Promise.resolve(new Response(body)));

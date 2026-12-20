@@ -38,6 +38,21 @@ describe('gh commands', () => {
     assert.equal(items[0].number, 1);
     assert.equal(items[0].labelEvents[0].actor, 'dennis-brutski');
   });
+  test('a repo under `repos` has its own items, numbers and labels; every other repo keeps the top ones', async () => {
+    const s = state(), other = { ...cfg, repo: 'dennis-brutski/other' };
+    s.repos = { [other.repo]: { nextNumber: 2, repoLabels: [], items: [{ ...s.items[0], title: 'Fix b' }] } };
+    write(s);
+    assert.deepEqual([(await gh.listCandidates(cfg))[0].title, (await gh.listCandidates(other))[0].title], ['Fix a', 'Fix b']);
+    await gh.comment(other, 1, 'hello');
+    await gh.createLabel(other, 'backlog');
+    assert.deepEqual([await gh.listLabels(cfg), await gh.listLabels(other)], [[], ['backlog']]);
+    const pr = await gh.openPullRequest(other, { branch: 'factory/issue-1', title: 't', body: 'b', draft: false });
+    assert.equal(pr.number, 2);
+    const after = state();
+    assert.deepEqual([after.items.length, after.items[0].comments.length, after.nextNumber], [1, 0, 2]);
+    assert.deepEqual([after.repos[other.repo].items.length, after.repos[other.repo].items[0].comments.length, after.repos[other.repo].nextNumber], [2, 1, 3]);
+    assert.ok(after.calls.length > 0 && !('calls' in after.repos[other.repo]), 'the calls stay in one list');
+  });
   test('listCandidates returns the blocked-by links', async () => {
     const s = state();
     s.items[0].blockedBy = [2];
@@ -51,6 +66,11 @@ describe('gh commands', () => {
     const [item] = await gh.listCandidates(cfg);
     assert.deepEqual([item.priority, item.effort], ['High', 'Low']);
   });
+  test('listCandidates gives an issue the logins it is assigned to', async () => {
+    const s = state(); s.items[0].assignees = ['dennis-factory', 'tim-factory']; write(s);
+    const [item] = await gh.listCandidates(cfg);
+    assert.deepEqual(item.assignees, ['dennis-factory', 'tim-factory']);
+  });
   test('listOpenIssues lists every open issue, labelled or not', async () => {
     const s = state();
     const plain = { kind: 'issue', body: '', author: 'dennis-brutski', labels: [], labelEvents: [], comments: [] };
@@ -61,7 +81,12 @@ describe('gh commands', () => {
     assert.deepEqual(issues.map((i) => i.number), [1, 2]);
     assert.deepEqual(issues[0].labels, ['agent:implement']);
     assert.deepEqual(issues[1], { number: 2, title: 'Plain', url: `https://github.com/${cfg.repo}/issues/2`, body: '', labels: [], blockedBy: [],
-      subIssues: { total: 2, completed: 1 }, pullRequests: [{ number: 9, open: true }], priority: null, effort: null });
+      subIssues: { total: 2, completed: 1 }, pullRequests: [{ number: 9, open: true }], priority: null, effort: null, assignees: [] });
+  });
+  test('listOpenIssues gives an issue the logins it is assigned to', async () => {
+    const s = state(); s.items[0].assignees = ['dennis-factory', 'tim-factory']; write(s);
+    const [issue] = await gh.listOpenIssues(cfg);
+    assert.deepEqual(issue.assignees, ['dennis-factory', 'tim-factory']);
   });
   test('listOpenIssues returns the Priority and Effort the issue has', async () => {
     const s = state();
@@ -281,6 +306,15 @@ describe('pages', () => {
     assert.equal(items.filter((i) => i.kind === 'pr').length, 55);
   });
 
+  // GitHub charges for the sizes a query asks for: each pull request asked for costs half a point, there or not.
+  test('pull requests are asked for 10 at a time, and none is missed', async () => {
+    const asked = () => JSON.parse(readFileSync(process.env.FAKE_GH_STATE, 'utf8')).calls.map((c) => c.find((a) => a.startsWith('query=')))
+      .filter((q) => /pullRequests\(/.test(q)).map((q) => Number(/pullRequests\([^)]*first: (\d+)/.exec(q)[1]));
+    assert.equal((await gh.listCandidates(cfg)).filter((i) => i.kind === 'pr').length, 55);
+    assert.equal((await gh.listPullRequests(cfg)).length, 55);
+    assert.deepEqual(asked(), Array(12).fill(10));
+  });
+
   test('the fake gh returns at most the requested page size, with a cursor', async () => {
     const q = 'query($after: String) { repository(owner: "o", name: "n") { issues(states: OPEN, first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes { number } } } }';
     const page = async (after) => {
@@ -325,6 +359,14 @@ describe('all pull requests', () => {
       { number: 3, ref: 'factory/issue-3', repo: 'mallory/demo', state: 'closed', merged: false, at: T, mergedAt: null, title: '#3', body: '', draft: false },
       { number: 4, ref: 'factory/issue-4', repo: null, state: 'open', merged: false, at: T, mergedAt: null, title: '#4', body: null, draft: false },
     ]);
+  });
+
+  test('listAllPullRequests with author gives who opened each pull request', async () => {
+    const s = JSON.parse(readFileSync(stateFile, 'utf8'));
+    s.items.find((i) => i.number === 3).author = 'tim-factory';
+    writeFileSync(stateFile, JSON.stringify(s));
+    assert.deepEqual((await gh.listAllPullRequests(cfg, { author: true })).map((p) => [p.number, p.author]),
+      [[2, 'dennis-brutski'], [3, 'tim-factory'], [4, 'dennis-brutski']]);
   });
 
   test('listAllPullRequests says which pull requests are drafts', async () => {
@@ -582,5 +624,43 @@ describe("one item's history", () => {
     assert.deepEqual(s.calls, [['api', 'repos/dennis-brutski/demo', '--jq', '.full_name']]);
     writeFileSync(process.env.FAKE_GH_STATE, JSON.stringify({ ...s, repoMissing: true }));
     await assert.rejects(gh.repoName(cfg), (e) => gh.notFound(e));
+  });
+});
+
+describe('gh as the bot', () => {
+  const BOT_DIR = '/home/me/.config/gh/factory';
+  let stateFile;
+  const state = () => JSON.parse(readFileSync(stateFile, 'utf8'));
+
+  beforeEach(() => {
+    if (!existsSync(join(BIN, 'gh'))) throw new Error(`fake gh missing at ${BIN}/gh`);
+    stateFile = join(tempDir('fake-gh-bot-'), 'state.json');
+    // The fake answers as bot.login only when gh runs with the bot's folder in GH_CONFIG_DIR.
+    writeFileSync(stateFile, JSON.stringify({
+      login: 'dennis-brutski', bot: { login: 'dennis-factory', configDir: BOT_DIR }, nextNumber: 2, calls: [],
+      items: [{ number: 1, kind: 'issue', title: 'Fix a', body: 'Do it.', author: 'dennis-brutski', state: 'OPEN',
+        labels: [], labelEvents: [], comments: [] }],
+    }));
+    process.env.FAKE_GH_STATE = stateFile;
+    if (!process.env.PATH.startsWith(BIN)) process.env.PATH = `${BIN}:${process.env.PATH}`;
+  });
+
+  test("asBot runs every gh call in the bot's folder; the module's own calls stay the person's", async () => {
+    const bot = gh.asBot(BOT_DIR);
+    assert.equal(await bot.authenticatedLogin(), 'dennis-factory');
+    assert.equal(await gh.authenticatedLogin(), 'dennis-brutski');
+    await bot.comment(cfg, 1, '🏭 hello');
+    await bot.addLabel(cfg, 1, 'agent:in-progress');
+    await gh.addLabel(cfg, 1, 'agent:implement');
+    await bot.removeLabel(cfg, 1, 'agent:in-progress');
+    const [item] = state().items;
+    assert.deepEqual(item.comments.map((c) => c.author), ['dennis-factory']);
+    assert.deepEqual(item.labelEvents.map((e) => [e.label, e.actor]), [['agent:in-progress', 'dennis-factory'], ['agent:implement', 'dennis-brutski']]);
+    assert.deepEqual(item.labelRemovals.map((e) => e.actor), ['dennis-factory']);
+    assert.equal(state().login, 'dennis-brutski');
+  });
+
+  test('asBot without a folder is the person\'s gh, as with one account', async () => {
+    assert.equal(await gh.asBot(null).authenticatedLogin(), 'dennis-brutski');
   });
 });

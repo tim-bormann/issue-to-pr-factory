@@ -117,6 +117,16 @@ describe('issueLog', () => {
     assert.deepEqual(issueLog(dir).sessions.map((s) => s.limited), [true, false, false, false, false]);
   });
 
+  test("keeps each session's refused tool calls, also without a result; none for an unreadable log", () => {
+    const dir = join(tempDir('issue-log-refusals-'), 'issue-12');
+    const event = { type: 'system', subtype: 'permission_denied', tool_name: 'Read', tool_use_id: 'r', message: 'Refused.' };
+    write(logPath(dir, 1, 'gate', 1000), result({ permission_denials: [{ tool_name: 'Write', tool_use_id: 'w', tool_input: { file_path: '/tmp/a' } }] }));
+    write(logPath(dir, 2, 'implement', 2000), `${JSON.stringify(event)}\n--- stderr ---\nkilled\n`);
+    mkdirSync(logPath(dir, 3, 'fix', 3000)); // named like a log, but cannot be read
+    assert.deepEqual(issueLog(dir).sessions.map((s) => s.refusals),
+      [[{ tool: 'Write', input: '/tmp/a', reason: null }], [{ tool: 'Read', input: '', reason: 'Refused.' }], []]);
+  });
+
   test('a folder without steps.jsonl has no steps; no folder has no log', () => {
     const dir = join(tempDir('issue-log-nosteps-'), 'issue-9');
     write(logPath(dir, 1, 'explore', 1000), result());

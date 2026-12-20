@@ -44,3 +44,9 @@ test('a failed pull request that is not the factory\'s is left alone', () => {
   assert.equal(ciFailed(failing({ author: 'mallory' }), config), false);
   assert.equal(ciFailed(failing({ kind: 'issue' }), config), false);
 });
+test("with a bot, a factory pull request is the bot's, not the owner's", () => {
+  const withBot = { ...config, bot: 'dennis-factory' };
+  assert.equal(conflictToResolve(pr({ author: 'dennis-factory' }), withBot).action, 'run');
+  assert.equal(conflictToResolve(pr(), withBot).action, 'skip');
+  assert.equal(ciFailed(pr({ author: 'dennis-factory', autoMerge: true, ci: { state: 'FAILURE', failedUrl: null } }), withBot), true);
+});

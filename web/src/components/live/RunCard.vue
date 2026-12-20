@@ -1,10 +1,11 @@
 <!-- prototype: runCardH -->
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import AppIcon from '../base/AppIcon.vue';
 import BaseCard from '../base/BaseCard.vue';
 import BaseChip from '../base/BaseChip.vue';
 import IssueTag from '../base/IssueTag.vue';
+import RepoTag from '../base/RepoTag.vue';
 import StatusDot from '../base/StatusDot.vue';
 import { useNow } from '../../composables/useNow';
 import { useCockpitStore } from '../../stores/cockpit';
@@ -12,6 +13,7 @@ import { cachedPercent, clock, kindTitle, money, tokens } from '../../model/form
 import type { Run } from '../../types';
 import ActivityFeed from './ActivityFeed.vue';
 import IdleReadout from './IdleReadout.vue';
+import LiveRefusals from './LiveRefusals.vue';
 import RunPipeline from './RunPipeline.vue';
 import StopButton from './StopButton.vue';
 
@@ -25,6 +27,7 @@ const since = (ms: number) => clock((now.value - ms) / 1000);
 /** The step that runs now: the run's last one, while it runs. */
 const step = computed(() => (props.run.status === 'running' ? props.run.steps.at(-1) : undefined));
 const cached = computed(() => cachedPercent(props.run));
+const listed = ref(false);
 </script>
 
 <template>
@@ -35,6 +38,7 @@ const cached = computed(() => cachedPercent(props.run));
   >
     <div class="rc-h">
       <div class="rc-top">
+        <RepoTag :target="run.target" />
         <IssueTag :issue="run.issue" />
         <BaseChip
           kind="running"
@@ -44,6 +48,7 @@ const cached = computed(() => cachedPercent(props.run));
         </BaseChip>
         <span class="grow" />
         <StopButton
+          :target="run.target ?? ''"
           :issue="run.issue"
           small
         />
@@ -108,7 +113,7 @@ const cached = computed(() => cachedPercent(props.run));
       </div>
     </div>
     <div class="uline">
-      <span title="What the run has cost so far, estimated">cost<b>{{ money(run.costUsd) }}</b></span>
+      <span title="What the run has cost so far: an estimate at API list price, not your bill">cost<b>{{ money(run.costUsd) }}</b></span>
       <span title="Input tokens">in<b>{{ tokens(run.tokensIn) }}</b></span>
       <span title="Share of input tokens read from the cache">cached<b>{{ cached }}%</b></span>
       <span title="Output tokens">out<b>{{ tokens(run.tokensOut) }}</b></span>
@@ -116,7 +121,18 @@ const cached = computed(() => cachedPercent(props.run));
       <span
         :class="{ denied: run.denials > 0 }"
         title="Tool calls the agent was denied"
-      >denied<b>{{ run.denials }}</b></span>
+      ><button
+        v-if="run.denials > 0"
+        type="button"
+        :aria-expanded="listed"
+        @click="listed = !listed"
+      >denied<b>{{ run.denials }}</b></button><template v-else>denied<b>{{ run.denials }}</b></template></span>
+    </div>
+    <div
+      v-if="listed && run.denials > 0"
+      class="listed"
+    >
+      <LiveRefusals :run="run" />
     </div>
     <ActivityFeed
       :activity="run.activity"
@@ -144,6 +160,8 @@ const cached = computed(() => cachedPercent(props.run));
 .uline{display:flex;gap:1.1rem;flex-wrap:wrap;padding:.7rem 1.1rem;border-top:1px solid var(--line);font-size:var(--t-xs);color:var(--text-3)}
 .uline b{font-family:var(--f-mono);font-weight:500;color:var(--text);font-size:var(--t-sm);margin-left:.25rem}
 .uline .denied{color:var(--wait);font-weight:600}.uline .denied b{color:inherit}
+.uline button{padding:0;border:0;background:none;color:inherit;cursor:pointer;text-decoration:underline dotted;text-underline-offset:.2em}
+.listed{padding:0 1.1rem .8rem}
 .rc .feed{border-top:1px solid var(--line);max-height:10rem;flex:none}
 .rc :deep(.fr){grid-template-columns:1rem 4.4rem 1rem 3rem minmax(0,1fr) auto;padding:.3rem 1.1rem}
 </style>

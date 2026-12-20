@@ -27,9 +27,9 @@ const ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
 // A passing test is just as fast: until returns as soon as its condition holds.
 export const UNTIL_FLOOR_MS = 120_000;
 export const EXIT_SETTLE_MS = 1000; // until fails this long after the last factory exited, or after a run parked, not at once
-// A run's park line in the factory output ("05:34:33  #1  │ ⏸ implement parked: …"), anchored at its start as in
+// A run's park line in the factory output ("05:34:33  demo #1  │ ⏸ implement parked: …"), anchored at its start as in
 // lib/look.mjs: not a detail line under another outcome that quotes the agent, nor "could not be parked: …".
-const PARK_LINE = /^(?:\d\d:\d\d:\d\d +)?#\d+ +(?:│ \S+ )?(?:\S+ )?parked: /;
+const PARK_LINE = /^(?:\d\d:\d\d:\d\d +)?(?:[^\s:]+ )?#\d+ +(?:│ \S+ )?(?:\S+ )?parked: /;
 const ANSI = /\x1b\[[0-9;]*m/g;
 // How long a write waits for the fake GitHub state's or the script's lock, here and in the fakes.
 export const LOCK_WAIT_MS = 120_000;
@@ -95,8 +95,9 @@ const homeEnv = (home, env) => {
 const LABELS = [...Object.values(config.triggers), ...Object.values(config.states), 'backlog'];
 
 // home: the factory's home folder (HOME), for held-out tests, which must lie in it; the git identity then comes from the environment.
-/** @param {{ seed?: Record<string, string>, settings?: Record<string, unknown>, name?: string, labels?: boolean, home?: string }} [opts] */
-export async function world({ seed = SEED, settings = {}, name = 'demo', labels = true, home } = {}) {
+// exitLimitMs: how long awaiting a factory's exited waits before it stops the factory and fails (world.test.mjs shortens it).
+/** @param {{ seed?: Record<string, string>, settings?: Record<string, unknown>, name?: string, labels?: boolean, home?: string, exitLimitMs?: number }} [opts] */
+export async function world({ seed = SEED, settings = {}, name = 'demo', labels = true, home, exitLimitMs = UNTIL_FLOOR_MS } = {}) {
   const dir = tempDir('factory-world-');
   const origin = join(dir, 'origin.git');
   const ghState = join(dir, 'gh.json'), script = join(dir, 'claude-script.json'), log = join(dir, 'claude-log.jsonl');
@@ -126,16 +127,18 @@ export async function world({ seed = SEED, settings = {}, name = 'demo', labels 
   const now = () => new Date().toISOString();
   const running = new Set(), outputs = [];
   let started = false, lastExit, lastExitAt = 0; // lastExit: the last factory's exit code, or its signal; lastExitAt: when
+  const tailOf = (text) => `\n--- factory output ---\n${text.slice(-3000)}`;
 
   const w = {
     dir, origin, runDir, settingsFile,
     claudeConfig, pageDir,
-    issue({ title = 'Change a', body = 'Do it.', labels = [], by = OWNER, author = OWNER } = {}) {
+    // assignees: who the issue is assigned to; the factory's bot (the owner, without one) unless a test says otherwise.
+    issue({ title = 'Change a', body = 'Do it.', labels = [], by = OWNER, author = OWNER, assignees = [/** @type {string} */ (settings.bot ?? OWNER)] } = {}) {
       let n;
       change((s) => {
         n = s.nextNumber++;
         s.items.push({ number: n, kind: 'issue', title, body, author, state: 'OPEN', labels: [...labels],
-          labelEvents: labels.map((label) => ({ label, actor: by, at: now() })), comments: [] });
+          labelEvents: labels.map((label) => ({ label, actor: by, at: now() })), comments: [], assignees: [...assignees] });
       });
       return n;
     },
@@ -171,7 +174,8 @@ export async function world({ seed = SEED, settings = {}, name = 'demo', labels 
       const lines = (args) => execFileSync('git', ['--git-dir', origin, ...args], { encoding: 'utf8' }).split('\n').filter(Boolean);
       return { subjects: lines(['log', '--format=%s', `master..${name}`]).reverse(), files: lines(['diff', '--name-only', `master...${name}`]) };
     },
-    start(extraArgs = []) {
+    // args: the factory's whole command line, when it is not this world's one target; more: variables to add to its environment.
+    start(extraArgs = [], { args = [settingsFile, ...extraArgs], env: more = {} } = {}) {
       // node --test marks its children with NODE_TEST_CONTEXT; a project's own `node --test`
       // inheriting it reports to us instead and exits 0 even when its tests fail.
       // node --test in a terminal sets FORCE_COLOR; the factory would then colour its piped
@@ -179,9 +183,9 @@ export async function world({ seed = SEED, settings = {}, name = 'demo', labels 
       const { NODE_TEST_CONTEXT, FORCE_COLOR, ...env } = process.env;
       if (running.size === 0) for (const lock of [`${ghState}.lock`, `${script}.lock`]) clearStaleLock(lock);
       // envFor: on Windows the copy of the environment holds Path, which PATH replaces.
-      const proc = spawn(process.execPath, [FACTORY, settingsFile, ...extraArgs], {
+      const proc = spawn(process.execPath, [FACTORY, ...args], {
         env: envFor({ ...env, PATH: pathWith(BINS, process.env.PATH), FAKE_GH_STATE: ghState, FAKE_CLAUDE_SCRIPT: script, FAKE_CLAUDE_LOG: log,
-          CLAUDE_CONFIG_DIR: claudeConfig, FACTORY_PAGE_DIR: pageDir, ...(home && homeEnv(home, env)) }),
+          CLAUDE_CONFIG_DIR: claudeConfig, FACTORY_PAGE_DIR: pageDir, ...(home && homeEnv(home, env)), ...more }),
         // The IPC channel on Windows comes after the three streams and changes none of them.
         // Not detached on Windows: a factory without a console would give each program it starts a window (lib/exec.mjs).
         stdio: /** @type {['ignore', 'pipe', 'pipe']} */ (WINDOWS ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe']), detached: !WINDOWS, windowsHide: true,
@@ -191,13 +195,26 @@ export async function world({ seed = SEED, settings = {}, name = 'demo', labels 
       proc.stderr.on('data', (d) => { out += d; });
       running.add(proc); started = true;
       outputs.push(() => out);
-      const exited = new Promise((resolve) => proc.on('exit', (code, sig) => { running.delete(proc); lastExit = code ?? sig; lastExitAt = Date.now(); resolve(code ?? sig); }));
+      const exit = new Promise((resolve) => proc.on('exit', (code, sig) => { running.delete(proc); lastExit = code ?? sig; lastExitAt = Date.now(); resolve(code ?? sig); }));
+      // A factory that never exits (a test run on the base, where the behaviour it expects is missing) would
+      // keep its awaiter waiting forever. The limit starts when a test first reads exited, so a factory nobody
+      // awaits, or one a test lets run for long before it stops it, is not affected; and nothing rejects unless awaited.
+      /** @type {Promise<number | string> | undefined} */
+      let limited;
+      const awaited = () => limited ??= new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (WINDOWS) killGroup(proc); else try { process.kill(-proc.pid, 'SIGKILL'); } catch {}
+          reject(new Error(`the factory did not exit within ${exitLimitMs / 1000} s${tailOf(out)}`));
+        }, exitLimitMs);
+        exit.then((v) => { clearTimeout(timer); resolve(v); });
+      });
+      // On Windows there is no SIGINT to send: the factory takes it over the IPC channel (factory.mjs).
       const signal = (sig) => (WINDOWS && sig === 'SIGINT' ? proc.connected && proc.send('SIGINT') : proc.kill(sig));
-      return { proc, output: () => out, signal, exited };
+      return { proc, output: () => out, signal, get exited() { return awaited(); } };
     },
     async until(fn, ms = UNTIL_FLOOR_MS, what = 'condition') {
       const end = Date.now() + Math.max(ms, UNTIL_FLOOR_MS);
-      const tail = () => `\n--- factory output ---\n${outputs.map((o) => o()).join('\n---\n').slice(-3000)}`;
+      const tail = () => tailOf(outputs.map((o) => o()).join('\n---\n'));
       // Output that was there before this call does not count: a test may wait for something after a park.
       // A factory started during the call counts from its first line.
       const seen = outputs.map((o) => o().length);

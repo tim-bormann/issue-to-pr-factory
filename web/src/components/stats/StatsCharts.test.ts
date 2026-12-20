@@ -37,6 +37,7 @@ test('cost bars scale to the period\'s dearest day, and a day without cost is an
   expect(bars[0].attributes('title')).toBe('2026-12-01: ≈ $8.00');
   expect(chart.find('[role="img"]').attributes('aria-label')).toBe('Cost per day over 7 days, up to ≈ $8.00 a day');
   expect(chart.find('.tot').text()).toBe('≈ $12.50');
+  expect(chart.find('.tot').attributes('title')).toBe('What the runs cost in this period: an estimate at API list price, not your bill');
   expect(chart.find('.xax').text()).toBe('7 days agomax ≈ $8.00today');
 });
 
@@ -57,7 +58,7 @@ test('each tile says what it counts on hover', () => {
   const tiles = mount(StatsTiles, { props: { stats: makeStats() } });
   expect(tiles.findAll('.tile').map((t) => t.attributes('title'))).toEqual([
     'Pull requests the factory opened in this period', 'Of those, how many are merged',
-    'Times a run stopped and waited for you', 'What the runs cost in this period, estimated',
+    'Times a run stopped and waited for you', 'What the runs cost in this period: an estimate at API list price, not your bill',
     'From the start of a run to its pull request: half took longer, half less',
   ]);
 });

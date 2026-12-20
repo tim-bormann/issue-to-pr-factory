@@ -1,6 +1,7 @@
 // The fake factory that `npm run shots` and `npm run e2e` run the built page against: the built page, any other path
-// its index, and the cockpit's real routes (lib/cockpit-api.mjs) over a fake GitHub kept in memory and log folders in a
-// temp folder. It records each request it gets. Writes change the fake GitHub (a retried item leaves the inbox) and the
+// its index, and the cockpit's real routes (lib/cockpit-api.mjs), for one target, score-pad, over a fake GitHub kept in memory and log folders in a
+// temp folder. With `repos` it serves three targets, as the prototype does: score-pad, job-search and issue-to-pr-factory,
+// which a fatal error halted, and knows gin-rummy-vs-llm, paused. It records each request it gets. Writes change the fake GitHub (a retried item leaves the inbox) and the
 // settings file in the temp folder, until it is closed.
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -8,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join } from 'node:path';
 import { config } from '../../config.mjs';
-import { cockpitRoutes } from '../../lib/cockpit-api.mjs';
+import { cockpitTargets, targetCockpit } from '../../lib/cockpit-api.mjs';
 import { approveSetup, mergedByAutoMerge, pullRequest, reasons, rework, stopped } from '../../lib/comments.mjs';
 import { logPath } from '../../lib/sessions.mjs';
 import { type Config, DEFAULTS } from '../../lib/settings.mjs';
@@ -19,15 +20,18 @@ import { paths } from '../../lib/workspace.mjs';
 import type { CockpitState, Run } from '../src/types';
 
 // Two running runs (one in its second round after failed checks), one ended run and a warning, timed back from now.
-function stateAt(now: number): CockpitState {
+// With `repos` the state names the served targets, #219 is job-search's, and the warning is score-pad's, as in the prototype.
+function stateAt(now: number, repos = false): CockpitState {
   const ago = (s: number) => now - s * 1000;
   const run = (r: Partial<Run> & Pick<Run, 'issue' | 'stage' | 'title' | 'status' | 'startedAt'>): Run => ({
-    session: null, step: null, lastStepAt: null, endedAt: null, end: null, costUsd: 0, tokensIn: 0, cachedIn: 0, tokensOut: 0,
+    target: TARGET_NAME, session: null, step: null, lastStepAt: null, endedAt: null, end: null, costUsd: 0, tokensIn: 0, cachedIn: 0, tokensOut: 0,
     denials: 0, sessions: 0, steps: [], activity: [], ...r,
   });
   return {
-    repo: REPO, phase: 'running', poll: null, nextCheckAt: null,
-    warnings: ['heldOutDir is not set: pull requests are never auto-merged.'],
+    repo: repos ? `${SERVED.length} repos` : REPO, phase: 'running', poll: null, nextCheckAt: null,
+    ...(repos
+      ? { warnings: [SETUP_HOSTS_WARNING], targets: SERVED.map(({ target, repo }) => ({ target, repo })), warningTargets: [TARGET_NAME] }
+      : { warnings: ['heldOutDir is not set: pull requests are never auto-merged.'] }),
     runs: [
       run({
         issue: 214, stage: 'implement', title: 'Keep the scores when the page reloads', status: 'running', startedAt: ago(1472),
@@ -45,6 +49,7 @@ function stateAt(now: number): CockpitState {
         ],
       }),
       run({
+        ...(repos ? { target: JOB_SEARCH } : {}),
         issue: 219, stage: 'review', title: 'Show the dealer for each hand', status: 'running', startedAt: ago(310),
         session: 'rework', step: '📖 src/round.js', lastStepAt: ago(4), costUsd: 0.42, tokensIn: 96_000, cachedIn: 81_000, tokensOut: 3_100, sessions: 1,
         steps: [{ name: 'setup', kind: 'factory', at: ago(310), failed: false }, { name: 'rework', kind: 'agent', at: ago(290), failed: false }],
@@ -65,6 +70,8 @@ function stateAt(now: number): CockpitState {
 }
 
 const REPO = 'dennis-brutski/score-pad';
+/** The fake factory's one target: the page names it in every call about an item. */
+const TARGET_NAME = 'score-pad';
 const OWNER = 'dennis-brutski';
 // The settings layers as readSettings reads them: the shared defaults, then local.mjs, then the target's file.
 // No setting starts on the page: the e2e test expects only its own change to show 'page' and a reset button.
@@ -74,6 +81,18 @@ const TARGET = {
   protectedFiles: ['playwright.config.js', 'package.json', 'package-lock.json'], testDirs: ['test/', 'e2e/'],
   setupHosts: ['registry.npmjs.org'], env: { E2E_PORT: '{port}', npm_config_cache: '{runDir}/npm-cache' },
 };
+
+// The targets the fake serves with `repos`, in the prototype's order: issue-to-pr-factory is halted, and gin-rummy-vs-llm,
+// paused, is not served.
+const JOB_SEARCH = 'job-search';
+const SERVED = [
+  { target: TARGET_NAME, repo: REPO },
+  { target: JOB_SEARCH, repo: `${OWNER}/job-search` },
+  { target: 'issue-to-pr-factory', repo: `${OWNER}/issue-to-pr-factory` },
+];
+const PAUSED = { target: 'gin-rummy-vs-llm', repo: `${OWNER}/gin-rummy-vs-llm` };
+const HALTED = 'git fetch failed: could not resolve host github.com.';
+const SETUP_HOSTS_WARNING = 'setupHosts is not set: setup has the full network';
 
 export const SETUP_SHA = 'a1b2c3d'.padEnd(40, '0');
 // The setup diff of #407: the scripts and the Playwright version in package.json, the lock file's versions.
@@ -91,7 +110,7 @@ const SETUP_DIFF = [
   '',
 ].join('\n');
 
-type Gh = Parameters<typeof cockpitRoutes>[0]['gh'];
+type Gh = Parameters<typeof targetCockpit>[0]['gh'];
 type Comment = { author: string; body: string; at: string; on: number };
 type LabelEvent = Awaited<ReturnType<Gh['listLabelEvents']>>[number];
 type PullRequest = Awaited<ReturnType<Gh['listAllPullRequests']>>[number];
@@ -110,7 +129,6 @@ function pastDays(now: number) {
     .map((i) => ({ i, n: 100 + i, k: (i * 7 + 3) % 5, day: now - i * DAY }));
 }
 
-const issueUrl = (n: number) => `https://github.com/${REPO}/issues/${n}`;
 const pullUrl = (n: number) => `https://github.com/${REPO}/pull/${n}`;
 
 /**
@@ -178,8 +196,8 @@ function gitHubAt(now: number, cfg: Config): GitHub {
   say(198, ago(88_050), pullRequest(pullUrl(199)));
   say(199, ago(86_000), mergedByAutoMerge('9f8e7d6c5b', ago(86_000)));
   const pulls: PullRequest[] = [
-    { number: 208, ref: 'factory/issue-207', repo: REPO, state: 'open', merged: false, at: ago(3910), mergedAt: null, title: 'Sort players by score', body: '', draft: false },
-    { number: 199, ref: 'factory/issue-198', repo: REPO, state: 'closed', merged: true, at: ago(88_050), mergedAt: ago(86_000), title: 'Undo the last round', body: '', draft: false },
+    { number: 208, ref: 'factory/issue-207', repo: REPO, author: OWNER, state: 'open', merged: false, at: ago(3910), mergedAt: null, title: 'Sort players by score', body: '', draft: false },
+    { number: 199, ref: 'factory/issue-198', repo: REPO, author: OWNER, state: 'closed', merged: true, at: ago(88_050), mergedAt: ago(86_000), title: 'Undo the last round', body: '', draft: false },
   ];
 
   // Stats: each day of the last 90 but a quiet one a week, one closed issue with its pull requests, and a stop most days.
@@ -194,7 +212,7 @@ function gitHubAt(now: number, cfg: Config): GitHub {
     const kinds = [...Array<'merged'>(1 + (k % 3)).fill('merged'), ...({ 1: ['draft'], 2: ['closed'], 4: ['open'] } as const)[k] ?? []];
     kinds.forEach((kind, p) => {
       const merged = kind === 'merged';
-      pulls.push({ number: 1000 + i * 10 + p, ref: `factory/issue-${n}`, repo: REPO, state: kind === 'open' || kind === 'draft' ? 'open' : 'closed',
+      pulls.push({ number: 1000 + i * 10 + p, ref: `factory/issue-${n}`, repo: REPO, author: OWNER, state: kind === 'open' || kind === 'draft' ? 'open' : 'closed',
         merged, at: iso(day + p * 3_600_000), mergedAt: merged ? iso(day + (p + 2) * 3_600_000) : null, title: `Past issue ${n}`, body: '',
         draft: kind === 'draft' });
     });
@@ -205,6 +223,47 @@ function gitHubAt(now: number, cfg: Config): GitHub {
     }
   }
   return { issues, comments, events, pulls, merges: new Map([[199, { mergedAt: ago(86_000), mergedBy: OWNER }]]) };
+}
+
+/**
+ * job-search's fake GitHub with `repos`, timed back from `now`: #219 runs, #411 stopped after a failed check, #425 is
+ * queued, and #404's run opened pull request #405 a day ago.
+ */
+function jobSearchAt(now: number, cfg: Config): GitHub {
+  const ago = (s: number) => new Date(now - s * 1000).toISOString();
+  const { needsHuman, inProgress } = cfg.states;
+  const issue = (number: number, title: string, labels: string[], at: string, open = true): Issue => ({
+    number, title, body: '', open, labels, labelEvents: labels.map((label) => ({ label, actor: OWNER, at })), blockedBy: [], pullRequests: [],
+    priority: null, effort: null,
+  });
+  return {
+    issues: [
+      issue(219, 'Show the dealer for each hand', [inProgress], ago(310)),
+      issue(411, 'Rename players inline', [cfg.triggers.implement, needsHuman], ago(86_400)),
+      issue(425, 'Filter jobs by city', [cfg.triggers.implement], ago(1800)),
+      issue(404, 'Save searches', [], ago(90_000), false),
+    ],
+    comments: [
+      { author: OWNER, body: stopped('implement', reasons.checkFailed('npm test', '✖ renames a player (35 ms)'), needsHuman), at: ago(4 * 3600), on: 411 },
+      { author: OWNER, body: pullRequest(`https://github.com/${cfg.repo}/pull/405`), at: ago(89_000), on: 404 },
+    ],
+    events: [{ issue: 411, event: 'labeled', at: ago(4 * 3600) }],
+    pulls: [{ number: 405, ref: 'factory/issue-404', repo: cfg.repo ?? null, author: OWNER, state: 'open', merged: false, at: ago(89_000), mergedAt: null,
+      title: 'Save searches', body: '', draft: false }],
+    merges: new Map(),
+  };
+}
+
+/** issue-to-pr-factory's fake GitHub with `repos`: it halted, and nothing of it waits. */
+const emptyGitHub = (): GitHub => ({ issues: [], comments: [], events: [], pulls: [], merges: new Map() });
+
+/** job-search's log folder with `repos`: #404's one run, a day ago. */
+function writeJobSearchLogs(logs: string, now: number) {
+  const at = now - 90_000_000;
+  const file = logPath(join(logs, 'issue-404'), 1, 'implement', at);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ type: 'result', num_turns: 8, duration_ms: 900_000, total_cost_usd: 1.3,
+    usage: { input_tokens: 10_000, cache_read_input_tokens: 30_000, output_tokens: 2_000 } })}\n--- stderr ---\n`);
 }
 
 /**
@@ -230,7 +289,7 @@ function writeLogs(logs: string, now: number) {
     confidence: 55, difficulty: 'simple', files: ['src/players.ts'], missing: ['the sort order'], contradictions: [],
     scores: { clarity: 1, size: 3, checkable: 2 }, questions: [{ question: 'Sort high to low, or low to high?', options: ['High to low', 'Low to high'], recommended: 0 }],
   } });
-  session(207, 1, 'rework', ago(5370), 1_200_000, 1.2, { permission_denials: [{ tool_name: 'Bash' }] });
+  session(207, 1, 'rework', ago(5370), 1_200_000, 1.2, { permission_denials: [{ tool_name: 'Read', tool_input: { file_path: '/tmp/claude-1000/web.diff' } }] });
   session(207, 2, 'fix', ago(4000), 90_000, 0.6);
   steps(207, step('setup', ago(9000), 30_000, { stage: 'implement' }), step('setup', ago(5400), 30_000, { stage: 'review' }),
     step('checks', ago(4100), 180_000));
@@ -259,11 +318,12 @@ function fakeGh(hub: GitHub, cfg: Config) {
     listCandidates: async () => issues.filter((i) => i.open && i.labels.some((l) => factoryLabels.includes(l))).map((i) => ({
       number: i.number, kind: 'issue', title: i.title, body: i.body, author: OWNER, bodyEditedAt: null, labels: [...i.labels],
       labelEvents: i.labelEvents, renames: [], comments: on(i.number), blockedBy: i.blockedBy, headRef: null, headRepo: null,
-      priority: i.priority, effort: i.effort,
+      priority: i.priority, effort: i.effort, assignees: [OWNER],
     })),
     listOpenIssues: async () => issues.filter((i) => i.open).map((i) => ({
-      number: i.number, title: i.title, url: issueUrl(i.number), body: i.body, labels: [...i.labels], blockedBy: i.blockedBy,
+      number: i.number, title: i.title, url: `https://github.com/${cfg.repo}/issues/${i.number}`, body: i.body, labels: [...i.labels], blockedBy: i.blockedBy,
       subIssues: { total: 0, completed: 0 }, pullRequests: i.pullRequests, priority: i.priority, effort: i.effort,
+      assignees: [OWNER],
     })),
     listAllIssueComments: async () => [...comments],
     listIssueTitles: async () => issues.map((i) => ({ number: i.number, title: i.title })),
@@ -279,7 +339,7 @@ function fakeGh(hub: GitHub, cfg: Config) {
     pullRequestMerge: async (_cfg, n) => merges.get(n) ?? { mergedAt: null, mergedBy: null },
     listAllPullRequests: async () => [...pulls],
     listLabelEvents: async () => [...events],
-    repoName: async () => REPO,
+    repoName: async () => cfg.repo ?? REPO,
     comment: async (_cfg, n, body) => { comments.push({ author: OWNER, body, at: new Date().toISOString(), on: n }); },
     addLabel: async (_cfg, n, label) => relabel(n, label, true),
     removeLabel: async (_cfg, n, label) => relabel(n, label, false),
@@ -303,10 +363,11 @@ export type FakeApi = { base: string; requests: Got[]; close(): Promise<void> };
 /**
  * Starts the fake factory on a free port of 127.0.0.1, with its fake GitHub and its log folders in a new temp folder.
  * @param options `dist` is the built page; `history: 'hang'` leaves /api/history unanswered, so History stays loading;
- *   `history: 'throw'` makes its route throw, as a broken route would
+ *   `history: 'throw'` makes its route throw, as a broken route would; `repos` serves three targets, one of them halted,
+ *   and knows a paused one
  * @returns the running server; each one starts from the same data. `close` stops it and deletes its temp folder.
  */
-export async function startFakeApi(options: { dist: string; history?: 'answer' | 'hang' | 'throw' }): Promise<FakeApi> {
+export async function startFakeApi(options: { dist: string; history?: 'answer' | 'hang' | 'throw'; repos?: boolean }): Promise<FakeApi> {
   const { dist } = options;
   const requests: Got[] = [];
   const now = Date.now();
@@ -315,14 +376,38 @@ export async function startFakeApi(options: { dist: string; history?: 'answer' |
   writeLogs(join(runDir, 'logs'), now);
   const layers = { default: DEFAULTS, config, local: LOCAL, target: TARGET, page: {} };
   // config.mjs's empty setup and checks type them as lists of nothing, so the target's commands need the cast.
-  const file = { ...DEFAULTS, ...config, ...LOCAL, ...TARGET, target: 'score-pad', runDir } as unknown as Config;
+  const file = { ...DEFAULTS, ...config, ...LOCAL, ...TARGET, target: TARGET_NAME, runDir } as unknown as Config;
   const cfg = { ...file };
-  const routes = cockpitRoutes({
-    cfg, gh: fakeGh(gitHubAt(now, cfg), cfg), log: () => {}, settings: { dir, file, layers },
-    board: { stop: (issue) => stateAt(Date.now()).runs.some((r) => r.issue === issue && r.status === 'running') },
-    ws: { paths: (n) => paths(runDir, n), protectedDiff: async () => SETUP_DIFF },
+  const repos = options.repos ?? false;
+  const state = () => stateAt(Date.now(), repos);
+  // One target's routes, over its fake GitHub; its board stops the runs of the state that are its own and running.
+  const served = (its: Config, hub: GitHub, runs: string, settings: { file: Config; layers: typeof layers }) => targetCockpit({
+    cfg: its, gh: fakeGh(hub, its), log: () => {}, settings: { dir, ...settings },
+    board: { stop: (issue) => state().runs.some((r) => r.issue === issue && r.status === 'running' && r.target === its.target) },
+    ws: { paths: (n) => paths(runs, n), protectedDiff: async () => SETUP_DIFF },
     access: () => ({ url: 'http://127.0.0.1:7777/', lanUrl: null, lanLink: null, fingerprint: null }),
   });
+  // Another target's settings: the same files as score-pad's, with its own name, repo and runs folder.
+  const other = (target: string, repo: string) => {
+    const its = { ...TARGET, repo };
+    const otherLayers = { ...layers, target: its };
+    const otherFile = { ...DEFAULTS, ...config, ...LOCAL, ...its, target, runDir: join(dir, 'runs', target) } as unknown as Config;
+    return { cfg: { ...otherFile }, file: otherFile, layers: otherLayers };
+  };
+  // As factory.mjs builds them: each target's routes, behind the routes that name the target.
+  const targets: Parameters<typeof cockpitTargets>[0]['targets'] = [{ cfg, layers, ...(repos ? { warnings: () => [SETUP_HOSTS_WARNING] } : {}), ...served(cfg, gitHubAt(now, cfg), runDir, { file, layers }) }];
+  const others: Parameters<typeof cockpitTargets>[0]['others'] = [];
+  if (repos) {
+    const job = other(JOB_SEARCH, SERVED[1].repo);
+    writeJobSearchLogs(join(job.cfg.runDir, 'logs'), now);
+    targets.push({ cfg: job.cfg, layers: job.layers, ...served(job.cfg, jobSearchAt(now, job.cfg), job.cfg.runDir, job) });
+    const halted = other(SERVED[2].target, SERVED[2].repo);
+    targets.push({ cfg: halted.cfg, layers: halted.layers, state: () => ({ state: 'halted', error: HALTED }),
+      ...served(halted.cfg, emptyGitHub(), halted.cfg.runDir, halted) });
+    const paused = other(PAUSED.target, PAUSED.repo);
+    others.push({ target: PAUSED.target, paused: true, settings: { ...paused, warnings: [] }, error: null });
+  }
+  const routes = cockpitTargets({ targets, others });
   if (options.history === 'hang') routes['GET /api/history'] = () => new Promise(() => {});
   if (options.history === 'throw') routes['GET /api/history'] = async () => { throw new Error('the history broke'); };
 
@@ -372,7 +457,7 @@ export async function startFakeApi(options: { dist: string; history?: 'answer' |
     if (url.pathname === '/api/events') {
       requests.push({ method: req.method ?? 'GET', path: url.pathname, query: url.search, contentType: null, body: null });
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
-      res.write(`event: state\ndata: ${JSON.stringify(stateAt(Date.now()))}\n\n`);
+      res.write(`event: state\ndata: ${JSON.stringify(state())}\n\n`);
       return; // kept open, as the factory does
     }
     if (url.pathname.startsWith('/api/')) {

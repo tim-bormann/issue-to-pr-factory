@@ -208,7 +208,7 @@ const url = (n) => `https://github.com/dennis-brutski/demo/pull/${n}`;
 const c = (body, extra = {}) => ({ author: 'dennis-brutski', body, at: '2026-11-10T10:00:00Z', ...extra });
 const handed = (n, extra) => c(autoMerged(url(n), { reviewed: 'clean', lines: 12 }), extra);
 // GitHub's revert button opens a pull request titled Revert "<title>".
-const pr = (number, title, merged, extra = {}) => ({ number, title, repo: 'dennis-brutski/demo', merged, ...extra });
+const pr = (number, title, merged, extra = {}) => ({ number, title, repo: 'dennis-brutski/demo', merged, author: 'dennis-brutski', ...extra });
 
 test('countAutoMerges counts the owner\'s Auto-merge comments and the merged reverts of those pull requests', () => {
   const comments = [
@@ -473,7 +473,7 @@ describe('session usage', () => {
 // npm run stats: how often the owner stepped in per merged pull request, and how long those waited to merge.
 describe('review load', () => {
   const cfg = { repo: 'dennis-brutski/demo', owner: 'dennis-brutski' };
-  const merged = (number, issue, at, mergedAt, extra = {}) => ({ number, ref: `factory/issue-${issue}`, repo: 'dennis-brutski/demo', at, mergedAt, ...extra });
+  const merged = (number, issue, at, mergedAt, extra = {}) => ({ number, ref: `factory/issue-${issue}`, repo: 'dennis-brutski/demo', at, mergedAt, author: 'dennis-brutski', ...extra });
   const on = (n, body, extra = {}) => ({ author: 'dennis-brutski', body, at: '2026-11-10T10:00:00Z', on: n, ...extra });
   const STOP = stopped('implement', 'The agent could not finish:\n\nNo.', 'agent:needs-human');
   const REWORK = '🏭 **Rework**\n\nRenamed a';
@@ -498,6 +498,14 @@ describe('review load', () => {
       on(99, STOP), // another issue
     ];
     assert.deepEqual(countReviewLoad(prs, comments, cfg), { merged: 3, steps: 4, medianMs: 10 * H });
+  });
+
+  test("countReviewLoad counts only the merged pull requests the factory's bot opened", () => {
+    const prs = [merged(10, 1, '2026-11-10T10:00:00Z', '2026-11-10T12:00:00Z', { author: 'dennis-factory' }),
+      merged(11, 2, '2026-11-10T10:00:00Z', '2026-11-11T10:00:00Z', { author: 'tim-factory' })];
+    const bot = { ...cfg, bot: 'dennis-factory' };
+    const comments = [on(10, REWORK, { author: 'dennis-factory' }), on(11, REWORK, { author: 'dennis-factory' })];
+    assert.deepEqual(countReviewLoad(prs, comments, bot), { merged: 1, steps: 1, medianMs: 2 * H });
   });
 
   test('countReviewLoad with since counts pull requests opened from that day, with all their reworks and stops', () => {
@@ -541,7 +549,7 @@ describe('review load', () => {
 describe('gate calibration', () => {
   const cfg = { repo: 'dennis-brutski/demo', owner: 'dennis-brutski' };
   const pull = (number, issue, state, extra = {}) => ({ number, ref: `factory/issue-${issue}`, repo: 'dennis-brutski/demo',
-    state: state === 'open' ? 'open' : 'closed', merged: state === 'merged', at: '2026-11-10T10:00:00Z', ...extra });
+    state: state === 'open' ? 'open' : 'closed', merged: state === 'merged', at: '2026-11-10T10:00:00Z', author: 'dennis-brutski', ...extra });
   const body = (number, confidence) => ({ number, body: `Closes #1\n\n---\n🏭 Built by issue-to-pr-factory abc · model opus · gate confidence ${confidence} · checks: x` });
   const on = (n, text, extra = {}) => ({ author: 'dennis-brutski', body: text, at: '2026-11-10T10:00:00Z', on: n, ...extra });
   const REWORK = '🏭 **Rework**\n\nRenamed a';
@@ -570,6 +578,12 @@ describe('gate calibration', () => {
     assert.deepEqual(rows(countGate(prs, bodies, commentsOn, [], cfg)), {
       '70–79': [1, 0, 0], '80–89': [1, 1, 0], '90+': [0, 1, 1], other: [1, 0, 1],
     });
+  });
+
+  test('countGate counts only the pull requests this factory\'s bot opened', () => {
+    const prs = [pull(10, 1, 'merged', { author: 'dennis-factory' }), pull(11, 2, 'merged', { author: 'tim-factory' }), pull(12, 3, 'closed', { author: 'tim-factory' })];
+    const g = countGate(prs, [body(10, 90), body(11, 90), body(12, 90)], [], [], { ...cfg, bot: 'dennis-factory' });
+    assert.deepEqual(rows(g)['90+'], [1, 0, 0]);
   });
 
   test('countGate reads the confidence from the footer line, not from text above it', () => {

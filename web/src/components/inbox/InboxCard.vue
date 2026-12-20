@@ -9,12 +9,14 @@ import BaseCard from '../base/BaseCard.vue';
 import BaseChip from '../base/BaseChip.vue';
 import BasePill from '../base/BasePill.vue';
 import IssueTag from '../base/IssueTag.vue';
+import RepoTag from '../base/RepoTag.vue';
 import MarkdownText from '../base/MarkdownText.vue';
 import MoreDetails from '../base/MoreDetails.vue';
 import { useNow } from '../../composables/useNow';
+import { useRepoLink } from '../../composables/useRepoLink';
 import { ago } from '../../model/format';
 import type { Item } from '../../model/inbox';
-import { useInboxStore } from '../../stores/inbox';
+import { itemKey, useInboxStore } from '../../stores/inbox';
 import AnswerForm from './AnswerForm.vue';
 import ConfidenceBar from './ConfidenceBar.vue';
 import SetupDiff from './SetupDiff.vue';
@@ -24,8 +26,14 @@ const props = withDefaults(defineProps<{ entry: Item; compact?: boolean }>(), { 
 const store = useInboxStore();
 const router = useRouter();
 const now = useNow();
+const repoLink = useRepoLink();
 const n = computed(() => props.entry.item.number);
-const busy = computed(() => store.busy.includes(n.value));
+// The item's target: every call about the item names it.
+const target = computed(() => props.entry.item.target);
+// The item as the store keeps it, and its key in the store's busy and answering lists.
+const item = computed(() => ({ target: target.value, number: n.value }));
+const key = computed(() => itemKey(item.value));
+const busy = computed(() => store.busy.includes(key.value));
 const at = computed(() => (props.entry.kind === 'ready' || props.entry.kind === 'backlog' ? null : props.entry.item.at));
 const when = computed(() => {
   if (at.value === null) return '';
@@ -65,14 +73,15 @@ const shown = computed(() => {
 const START = 600;
 const body = computed(() => (props.entry.kind === 'ready' || props.entry.kind === 'backlog' ? props.entry.item.body : ''));
 const start = computed(() => body.value.slice(0, START));
-const open = computed(() => store.answering.includes(n.value));
+const open = computed(() => store.answering.includes(key.value));
 const progress = ref({ sha: '', read: 0, total: 0 });
 const allRead = computed(() => progress.value.total > 0 && progress.value.read === progress.value.total);
 const short = computed(() => (progress.value.sha || (props.entry.kind === 'setup' ? props.entry.item.sha : null) || '').slice(0, 7));
 const files = computed(() => (props.entry.kind === 'setup' ? props.entry.item.files : []));
 
 function setAnswering(on: boolean) {
-  store.answering = on ? [...store.answering.filter((a) => a !== n.value), n.value] : store.answering.filter((a) => a !== n.value);
+  const others = store.answering.filter((a) => a !== key.value);
+  store.answering = on ? [...others, key.value] : others;
 }
 
 /** Opens or closes the answer form; a compact card opens it on the inbox page. */
@@ -84,26 +93,26 @@ async function answer() {
 }
 
 function retryNow() {
-  void store.act(n.value, () => call('POST /api/items/:n/retry', { n: n.value }, {}), `#${n.value} retry queued`);
+  void store.act(item.value, () => call('POST /api/items/:target/:n/retry', { target: target.value, n: n.value }, {}), `#${n.value} retry queued`);
 }
 
 async function post(text: string) {
-  if (await store.act(n.value, () => call('POST /api/items/:n/retry', { n: n.value }, { answer: text }), `Answer posted on #${n.value} · retry queued`)) {
+  if (await store.act(item.value, () => call('POST /api/items/:target/:n/retry', { target: target.value, n: n.value }, { answer: text }), `Answer posted on #${n.value} · retry queued`)) {
     setAnswering(false);
   }
 }
 
 function approve(stage: 'implement' | 'explore') {
-  void store.act(n.value, () => call('POST /api/issues/:n/approve', { n: n.value }, { stage }), `#${n.value} labelled agent:${stage}`);
+  void store.act(item.value, () => call('POST /api/issues/:target/:n/approve', { target: target.value, n: n.value }, { stage }), `#${n.value} labelled agent:${stage}`);
 }
 
 function backlog(on: boolean) {
-  void store.act(n.value, () => call('POST /api/issues/:n/backlog', { n: n.value }, { backlog: on }), on ? `#${n.value} put in the backlog` : `#${n.value} back to ready`);
+  void store.act(item.value, () => call('POST /api/issues/:target/:n/backlog', { target: target.value, n: n.value }, { backlog: on }), on ? `#${n.value} put in the backlog` : `#${n.value} back to ready`);
 }
 
 function approveCommit() {
   const { sha } = progress.value;
-  void store.act(n.value, () => call('POST /api/items/:n/approve-setup', { n: n.value }, { sha }), `Setup approved for ${sha.slice(0, 7)} · runs on the next poll`);
+  void store.act(item.value, () => call('POST /api/items/:target/:n/approve-setup', { target: target.value, n: n.value }, { sha }), `Setup approved for ${sha.slice(0, 7)} · runs on the next poll`);
 }
 </script>
 
@@ -111,7 +120,7 @@ function approveCommit() {
   <RouterLink
     v-if="entry.kind === 'setup' && compact"
     v-slot="{ href, navigate }"
-    to="/inbox"
+    :to="repoLink('/inbox')"
     custom
   >
     <BaseCard
@@ -122,12 +131,12 @@ function approveCommit() {
     >
       <div class="ic-b">
         <div class="ic-h">
-          <IssueTag :issue="n" /><span class="ic-title">{{ entry.item.title }}</span><BaseChip
+          <RepoTag :target="entry.item.target" /><IssueTag :issue="n" /><span class="ic-title">{{ entry.item.title }}</span><BaseChip
             v-if="entry.item.stage"
             title="The stage the run stopped in"
           >
             {{ entry.item.stage }}
-          </BaseChip><span class="grow" /><BasePill
+          </BaseChip><span class="ic-meta"><BasePill
             tone="draft"
             title="Protected files changed: setup waits for you to read and approve them"
           >
@@ -135,7 +144,7 @@ function approveCommit() {
           </BasePill><span
             v-if="when"
             class="faint when"
-          >{{ when }}</span>
+          >{{ when }}</span></span>
         </div>
         <div class="ic-reason sm">
           protected files changed
@@ -154,6 +163,7 @@ function approveCommit() {
   >
     <div class="ic-b">
       <div class="ic-h">
+        <RepoTag :target="entry.item.target" />
         <a
           class="issue"
           :href="entry.item.url"
@@ -165,7 +175,7 @@ function approveCommit() {
           title="The stage the run stopped in"
         >
           {{ stop.stage }}
-        </BaseChip><span class="grow" /><BasePill
+        </BaseChip><span class="ic-meta"><BasePill
           v-if="entry.kind === 'stopped'"
           tone="wait"
           title="The run stopped and waits for you"
@@ -192,7 +202,7 @@ function approveCommit() {
         </BasePill><span
           v-if="when"
           class="faint when"
-        >{{ when }}</span>
+        >{{ when }}</span></span>
       </div>
       <template v-if="entry.kind === 'stopped'">
         <div class="ic-reason">
@@ -286,6 +296,7 @@ function approveCommit() {
           </template>
         </div>
         <SetupDiff
+          :target="target"
           :issue="n"
           @progress="progress = $event"
         />
@@ -437,6 +448,8 @@ function approveCommit() {
 .ic-b{padding:1rem 1.15rem;display:flex;flex-direction:column;gap:.6rem}
 .ic-h{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
 .ic-title{font-weight:600}
+/* Badge and age, at the right; on a narrow card they wrap to the next line together. */
+.ic-meta{display:inline-flex;align-items:center;gap:.55rem;margin-left:auto;white-space:nowrap}
 .issue{display:inline-flex;align-items:center;gap:.55rem;flex-wrap:wrap;min-width:0;color:inherit;text-decoration:none}
 .issue:hover>*{text-decoration:underline}
 .ic-reason{font-size:var(--t-lg);font-weight:600;display:flex;align-items:center;gap:.5rem}
@@ -454,5 +467,5 @@ function approveCommit() {
    fit on one row at the 4-column card width. */
 .ic-a.tight{gap:.4rem}
 .gh.end{margin-left:auto;padding:0 .35rem}
-:global(.phone) .gh{min-height:2.95rem;font-size:var(--t-md)}
+.phone .gh{min-height:2.95rem;font-size:var(--t-md)}
 </style>

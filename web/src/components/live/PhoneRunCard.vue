@@ -5,14 +5,19 @@ import AppIcon from '../base/AppIcon.vue';
 import BaseCard from '../base/BaseCard.vue';
 import BaseChip from '../base/BaseChip.vue';
 import IssueTag from '../base/IssueTag.vue';
+import RepoTag from '../base/RepoTag.vue';
 import { useNow } from '../../composables/useNow';
+import { useRepoLink } from '../../composables/useRepoLink';
 import { ago } from '../../model/format';
 import { rounds, type ShownStep } from '../../model/rounds';
 import { useCockpitStore } from '../../stores/cockpit';
+import { useReposStore } from '../../stores/repos';
 import type { Run } from '../../types';
 
 const props = defineProps<{ run: Run }>();
 const store = useCockpitStore();
+const repos = useReposStore();
+const link = useRepoLink();
 const now = useNow();
 
 const steps = computed(() => rounds(props.run, now.value).flatMap((r) => r.steps));
@@ -25,10 +30,11 @@ const bar = (s: ShownStep) => (s.status === 'failed' ? 'x' : s.status === 'runni
 <template>
   <BaseCard
     as="RouterLink"
-    :to="`/run/${run.issue}`"
+    :to="link(repos.pathTo('run', run.issue, run.target))"
     :class="['pcard', !parked && 'alive']"
   >
     <div class="row">
+      <RepoTag :target="run.target" />
       <IssueTag :issue="run.issue" />
       <span
         class="title ell"

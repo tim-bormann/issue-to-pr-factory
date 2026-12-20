@@ -7,24 +7,30 @@ import AppIcon from '../components/base/AppIcon.vue';
 import BaseCard from '../components/base/BaseCard.vue';
 import BaseChip from '../components/base/BaseChip.vue';
 import IssueTag from '../components/base/IssueTag.vue';
+import RepoTag from '../components/base/RepoTag.vue';
 import RefreshStatus from '../components/base/RefreshStatus.vue';
 import HistorySkeleton from '../components/history/HistorySkeleton.vue';
 import { useCached } from '../composables/useCached';
 import { useNow } from '../composables/useNow';
+import { useRepoLink } from '../composables/useRepoLink';
 import { ago, duration, money } from '../model/format';
 import { filterRuns, OUTCOME_MARKS, OUTCOMES, outcomeShown, STAGES, totals, type HistoryFilter } from '../model/history';
-import type { CockpitApi, HistoryItem } from '../types';
+import { useReposStore } from '../stores/repos';
+import type { CockpitApi, HistoryItem, Tagged } from '../types';
 
 const router = useRouter();
 const now = useNow();
 const told = useCached<CockpitApi['GET /api/history']['answer']>(pathOf('GET /api/history', {}), history);
-const runs = computed(() => told.data.value?.runs ?? null);
+const repos = useReposStore();
+const repoLink = useRepoLink();
+// Only the runs of the target the repo filter keeps.
+const runs = computed(() => told.data.value?.runs.filter((r) => repos.shows(r.target)) ?? null);
 const error = computed(() => (runs.value ? null : told.error.value));
 const filter = reactive<HistoryFilter>({ q: '', stage: 'all', outcome: 'all' });
 const rows = computed(() => filterRuns(runs.value ?? [], filter));
 const sum = computed(() => totals(rows.value));
 const when = (at: number) => { const a = ago(at, now.value); return a === 'now' ? a : `${a} ago`; };
-const link = (r: HistoryItem) => ({ path: `/history/${r.issue}`, query: { run: String(r.index) } });
+const link = (r: Tagged<HistoryItem>) => repoLink(repos.pathTo('history', r.issue, r.target), { run: String(r.index) });
 </script>
 
 <template>
@@ -80,7 +86,7 @@ const link = (r: HistoryItem) => ({ path: `/history/${r.issue}`, query: { run: S
       v-if="runs"
       class="faint total"
       data-totals
-      title="What the runs shown cost, and how long they ran"
+      title="What the runs shown cost (an estimate at API list price, not your bill), and how long they ran"
     >total <b class="mono">{{ money(sum.costUsd) }}</b> · <b class="mono">{{ duration(sum.seconds) }}</b> machine</span>
   </div>
   <BaseCard
@@ -125,7 +131,7 @@ const link = (r: HistoryItem) => ({ path: `/history/${r.issue}`, query: { run: S
           <th
             scope="col"
             class="r"
-            title="What the run cost, estimated"
+            title="What the run cost: an estimate at API list price, not your bill"
           >
             Cost
           </th>
@@ -147,12 +153,12 @@ const link = (r: HistoryItem) => ({ path: `/history/${r.issue}`, query: { run: S
       <tbody>
         <tr
           v-for="r in rows"
-          :key="`${r.issue}-${r.index}`"
+          :key="`${r.target}#${r.issue}-${r.index}`"
           @click="router.push(link(r))"
         >
           <td>
             <div class="ti">
-              <IssueTag :issue="r.issue" /><RouterLink
+              <RepoTag :target="r.target" /><IssueTag :issue="r.issue" /><RouterLink
                 :to="link(r)"
                 @click.stop
               >

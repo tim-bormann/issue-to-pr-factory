@@ -92,7 +92,7 @@ test('a multi-byte character split across two chunks arrives whole, also in onLi
   assert.deepEqual(lines, ['é🏭']);
 });
 
-// How a program starts on Windows (ADR 0013). commandFor, envFor and killGroup take the platform, so this runs anywhere.
+// How a program starts on Windows (ADR 0014). commandFor, envFor and killGroup take the platform, so this runs anywhere.
 const refusal = (how) => ('refused' in how ? how.refused : `not refused: ${how.file}`);
 const script = (dir, name, text) => { writeFileSync(join(dir, name), text); chmodSync(join(dir, name), 0o755); return join(dir, name); };
 
@@ -178,4 +178,10 @@ test('on Windows a started program and the console programs it starts get no win
   const [, window, attached] = /window=(\d+) attached=([\d,]+)/.exec(r.stdout) ?? [];
   assert.equal(window, '0', r.stdout);
   assert.ok(!attached.split(',').includes(String(process.pid)), `the factory's console is shared: ${r.stdout}`);
+});
+
+test('raw gives the output as bytes, undamaged', async () => {
+  const [cmd, args] = node("process.stdout.write(Buffer.from([0x89, 0x50, 0, 0xff, 0x0a]))");
+  const r = await run(cmd, args, { raw: true });
+  assert.deepEqual([r.code, r.stdout, [...r.bytes]], [0, '', [0x89, 0x50, 0, 0xff, 0x0a]]);
 });

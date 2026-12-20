@@ -14,7 +14,7 @@ import InboxCard from './InboxCard.vue';
 
 vi.mock('../../api', async (actual) => ({ ...(await actual<typeof import('../../api')>()), call: vi.fn() }));
 
-const RETRY = 'POST /api/items/:n/retry';
+const RETRY = 'POST /api/items/:target/:n/retry';
 let routes: Routes;
 let callsOf: (route: string) => unknown[][];
 
@@ -28,10 +28,10 @@ beforeEach(async () => {
   routes = {
     'GET /api/inbox': ok(makeInbox()),
     [RETRY]: ok({ retried: 1 }),
-    'POST /api/issues/:n/approve': ok({ approved: 5, stage: 'implement' }),
-    'GET /api/items/:n/setup-diff': ok({ sha: SHA, files: ['package.json', '.npmrc'], diff: DIFF }),
-    'POST /api/items/:n/approve-setup': ok({ approvedSetup: 7, sha: SHA }),
-    'POST /api/issues/:n/backlog': ok({ number: 5, backlog: true }),
+    'POST /api/issues/:target/:n/approve': ok({ approved: 5, stage: 'implement' }),
+    'GET /api/items/:target/:n/setup-diff': ok({ sha: SHA, files: ['package.json', '.npmrc'], diff: DIFF }),
+    'POST /api/items/:target/:n/approve-setup': ok({ approvedSetup: 7, sha: SHA }),
+    'POST /api/issues/:target/:n/backlog': ok({ number: 5, backlog: true }),
   };
   callsOf = fakeCall(call, routes);
   router = createAppRouter(createMemoryHistory());
@@ -58,6 +58,16 @@ test('a stopped card shows the detail and the whole reason the answer gives, not
   const card = await mountCard(stopped({ stop: '🏭 **Factory stopped (implement).**\n\nOne.\n\nTwo.', detail: 'Given detail', more: 'Given more' }));
   expect(card.find('.detail').text()).toBe('Given detail');
   expect(card.find('details.more .log').text()).toBe('Given more');
+});
+
+test('the badge and the age are one group in the card\'s head, so they wrap together', async () => {
+  for (const compact of [false, true]) {
+    for (const entry of [stopped(), { kind: 'setup', item: makeSetup({ number: 7 }) } as Item]) {
+      const meta = (await mountCard(entry, compact)).find('.ic-h > .ic-meta');
+      expect(meta.find('.pill').exists()).toBe(true);
+      expect(meta.find('.when').exists()).toBe(true);
+    }
+  }
 });
 
 test('a stopped card shows the issue, its stage, the reason, when, the detail and the whole stop under Details', async () => {
@@ -215,7 +225,7 @@ test('a double click on Retry sends one request, then the inbox loads again', as
   await button.trigger('click');
   answer({ ok: true, answer: { retried: 1 } });
   await flushPromises();
-  expect(callsOf(RETRY)).toEqual([[{ n: 1 }, {}]]);
+  expect(callsOf(RETRY)).toEqual([[{ target: 'score-pad', n: 1 }, {}]]);
   expect(lastToast()).toBe('#1 retry queued');
   expect(callsOf('GET /api/inbox')).toHaveLength(1);
 });
@@ -236,7 +246,7 @@ test('Answer and retry opens the form; Post and retry sends the answer and close
   await card.find('textarea').setValue('Use three columns.');
   await card.find('[data-post]').trigger('click');
   await flushPromises();
-  expect(callsOf(RETRY)).toEqual([[{ n: 1 }, { answer: 'Use three columns.' }]]);
+  expect(callsOf(RETRY)).toEqual([[{ target: 'score-pad', n: 1 }, { answer: 'Use three columns.' }]]);
   expect(lastToast()).toBe('Answer posted on #1 · retry queued');
   expect(card.findComponent(AnswerForm).exists()).toBe(false);
 });
@@ -288,11 +298,11 @@ test('a ready card approves for implement or explore', async () => {
   expect(card.findAll('.ic-b .chip').map((c) => c.text())).toEqual(['high', 'small']);
   await card.find('[data-implement]').trigger('click');
   await flushPromises();
-  expect(callsOf('POST /api/issues/:n/approve')).toEqual([[{ n: 5 }, { stage: 'implement' }]]);
+  expect(callsOf('POST /api/issues/:target/:n/approve')).toEqual([[{ target: 'score-pad', n: 5 }, { stage: 'implement' }]]);
   expect(lastToast()).toBe('#5 labelled agent:implement');
   await card.find('[data-explore]').trigger('click');
   await flushPromises();
-  expect(callsOf('POST /api/issues/:n/approve').at(-1)).toEqual([{ n: 5 }, { stage: 'explore' }]);
+  expect(callsOf('POST /api/issues/:target/:n/approve').at(-1)).toEqual([{ target: 'score-pad', n: 5 }, { stage: 'explore' }]);
 });
 
 test('a ready card puts the issue in the backlog', async () => {
@@ -302,7 +312,7 @@ test('a ready card puts the issue in the backlog', async () => {
   expect(button.attributes('title')).toBe('Label backlog: keep the issue open and out of Ready, to build later');
   await button.trigger('click');
   await flushPromises();
-  expect(callsOf('POST /api/issues/:n/backlog')).toEqual([[{ n: 5 }, { backlog: true }]]);
+  expect(callsOf('POST /api/issues/:target/:n/backlog')).toEqual([[{ target: 'score-pad', n: 5 }, { backlog: true }]]);
   expect(lastToast()).toBe('#5 put in the backlog');
 });
 
@@ -316,10 +326,10 @@ test('a backlog card takes the issue back to ready, and cannot approve it', asyn
   const button = card.find('[data-unbacklog]');
   expect(button.text()).toBe('Back to ready');
   expect(button.attributes('title')).toBe('Remove the backlog label: the issue is ready to approve again');
-  routes['POST /api/issues/:n/backlog'] = ok({ number: 5, backlog: false });
+  routes['POST /api/issues/:target/:n/backlog'] = ok({ number: 5, backlog: false });
   await button.trigger('click');
   await flushPromises();
-  expect(callsOf('POST /api/issues/:n/backlog')).toEqual([[{ n: 5 }, { backlog: false }]]);
+  expect(callsOf('POST /api/issues/:target/:n/backlog')).toEqual([[{ target: 'score-pad', n: 5 }, { backlog: false }]]);
   expect(lastToast()).toBe('#5 back to ready');
 });
 
@@ -339,7 +349,7 @@ test('approve setup stays disabled until every file was scrolled to the end', as
   expect(card.find('[data-approvehint]').text()).toBe('Setup runs on the next poll.');
   await approve().trigger('click');
   await flushPromises();
-  expect(callsOf('POST /api/items/:n/approve-setup')).toEqual([[{ n: 7 }, { sha: SHA }]]);
+  expect(callsOf('POST /api/items/:target/:n/approve-setup')).toEqual([[{ target: 'score-pad', n: 7 }, { sha: SHA }]]);
   expect(lastToast()).toBe('Setup approved for a1b2c3d · runs on the next poll');
 });
 
@@ -369,7 +379,7 @@ test('a compact stopped card leaves out Details and GitHub; Answer and retry ope
   await card.find('[data-answer]').trigger('click');
   await flushPromises();
   expect(router.currentRoute.value.path).toBe('/inbox');
-  expect(useInboxStore().answering).toEqual([1]);
+  expect(useInboxStore().answering).toEqual(['score-pad#1']);
 });
 
 test('a compact setup card is a link to the inbox with its files and commit', async () => {
@@ -379,7 +389,7 @@ test('a compact setup card is a link to the inbox with its files and commit', as
   expect(card.find('a a').exists()).toBe(false);
   expect(card.findAll('a[target=_blank]')).toHaveLength(0);
   expect(card.find('.files').text()).toBe('package.json · .npmrc · a1b2c3d');
-  expect(callsOf('GET /api/items/:n/setup-diff')).toEqual([]);
+  expect(callsOf('GET /api/items/:target/:n/setup-diff')).toEqual([]);
 });
 
 test('a ready card explains its chips and buttons on hover', async () => {
@@ -415,4 +425,32 @@ test('a stopped card folds the explore write-up away, a compact one leaves it ou
   expect(card.find('[data-writeup] summary').text()).toBe('Write-up');
   expect(card.find('[data-writeup] .log').text()).toContain('Use knip');
   expect((await mountCard(stopped({ writeup: '## Use knip' }), true)).find('[data-writeup]').exists()).toBe(false);
+});
+
+test("every action of a card names the item's own target", async () => {
+  const other = { target: 'job-search', repo: 'acme/job-search' };
+  await (await mountCard(stopped(other))).find('[data-retry]').trigger('click');
+  await flushPromises();
+  expect(callsOf(RETRY)).toEqual([[{ target: 'job-search', n: 1 }, {}]]);
+  const ready = await mountCard({ kind: 'ready', item: makeReady(5, other) });
+  await ready.find('[data-implement]').trigger('click');
+  await flushPromises();
+  expect(callsOf('POST /api/issues/:target/:n/approve')).toEqual([[{ target: 'job-search', n: 5 }, { stage: 'implement' }]]);
+});
+
+test('an action on #1 of one target leaves the card of #1 in another target free', async () => {
+  routes[RETRY] = () => new Promise(() => {});
+  const mine = await mountCard(stopped());
+  const theirs = await mountCard(stopped({ target: 'job-search', repo: 'acme/job-search' }));
+  await mine.find('[data-retry]').trigger('click');
+  expect(mine.find('[data-retry]').attributes('disabled')).toBeDefined();
+  expect(theirs.find('[data-retry]').attributes('disabled')).toBeUndefined();
+});
+
+test('opening the answer form on #1 of one target leaves it closed on #1 of another target', async () => {
+  const mine = await mountCard(stopped());
+  const theirs = await mountCard(stopped({ target: 'job-search', repo: 'acme/job-search' }));
+  await mine.find('[data-answer]').trigger('click');
+  expect(mine.findComponent(AnswerForm).exists()).toBe(true);
+  expect(theirs.findComponent(AnswerForm).exists()).toBe(false);
 });

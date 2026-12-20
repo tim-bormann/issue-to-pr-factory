@@ -49,6 +49,10 @@ for (const [path, content] of Object.entries(step.write ?? {})) {
   mkdirSync(dirname(join(cwd, path)), { recursive: true });
   writeFileSync(join(cwd, path), content);
 }
+for (const [path, base64] of Object.entries(step.writeBase64 ?? {})) { // a picture: the script is JSON, so its bytes come as base64
+  mkdirSync(dirname(join(cwd, path)), { recursive: true });
+  writeFileSync(join(cwd, path), Buffer.from(base64, 'base64'));
+}
 for (const path of step.remove ?? []) rmSync(join(cwd, path), { force: true });
 if (step.committerDate) process.env.GIT_COMMITTER_DATE = step.committerDate; // what a session could do: date its commits at will
 if (step.commit) { git('add', '-A'); git('commit', '-q', '-m', step.commit); }

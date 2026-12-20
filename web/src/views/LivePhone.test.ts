@@ -153,3 +153,15 @@ test('the state card counts the queued issues, a dash until the inbox is read', 
   await phone.vm.$nextTick();
   expect(count()).toEqual(['2', 'queued']);
 });
+
+test('#12 running in two targets shows two cards, each with its own key', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const phone = await mountPhone({ runs: [makeRun({ issue: 14, target: 'web' })] });
+  // Vue finds duplicate keys when it updates a list whose items moved.
+  useCockpitStore().receive({ repo: 'acme/score-pad', phase: 'running', warnings: [], poll: null, nextCheckAt: null,
+    runs: [makeRun({ issue: 12, target: 'web' }), makeRun({ issue: 12, target: 'api' })] });
+  await phone.vm.$nextTick();
+  expect(phone.findAllComponents(PhoneRunCard)).toHaveLength(2);
+  expect(warn.mock.calls.flat().join('\n')).not.toContain('Duplicate keys');
+  warn.mockRestore();
+});

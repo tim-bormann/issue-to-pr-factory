@@ -10,6 +10,7 @@
     "typecheck": "vue-tsc --noEmit",
     "deadcode": "knip",
     "shots": "vite build && node scripts/shots.ts",
+    "docshots": "vite build && node scripts/docshots.ts",
     "e2e": "vite build && node --test scripts/e2e.ts"
   },
   "dependencies": {

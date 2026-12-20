@@ -28,3 +28,10 @@ test.each([
 ] as const)('the filter %s keeps only its kind', (filter, numbers) => {
   expect(shown(itemsOf(box), filter).map((i) => i.item.number)).toEqual(numbers);
 });
+
+test('a setup stop in one target does not hide a stop of the same number in another', () => {
+  const items = itemsOf(makeInbox({
+    setup: [makeSetup({ number: 2, target: 'web' })], stopped: [makeStopped({ number: 2, target: 'api' }), makeStopped({ number: 2, target: 'web' })],
+  }));
+  expect(items.map((i) => [i.kind, i.item.target])).toEqual([['setup', 'web'], ['stopped', 'api']]);
+});

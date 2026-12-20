@@ -60,9 +60,9 @@ export type Params<K extends keyof CockpitApi> = [PathNames<K> | keyof Query<K>]
 
 /**
  * The path a route asks: each `:name` filled in, and the other params in the query string. Also the key of a kept read.
- * @param route the key, like `'GET /api/history/:issue'`
+ * @param route the key, like `'GET /api/history/:target/:issue'`
  * @param params a value for each `:name` in the path; a missing one throws. A query param left undefined is left out.
- * @returns the path, like `/api/history/409` or `/api/stats?days=30`
+ * @returns the path, like `/api/history/score-pad/409` or `/api/stats?days=30`
  */
 export function pathOf<K extends keyof CockpitApi>(route: K, params: Params<K>): string {
   const values = params as Record<string, string | number | undefined>;
@@ -80,7 +80,7 @@ export function pathOf<K extends keyof CockpitApi>(route: K, params: Params<K>):
 
 /**
  * Calls a cockpit route, typed by its key in CockpitApi. Never throws for an HTTP error or a lost network.
- * @param route the key, like `'POST /api/issues/:n/approve'`
+ * @param route the key, like `'POST /api/issues/:target/:n/approve'`
  * @param params a value for each `:name` in the path, and the route's query params; a missing `:name` throws, and nothing is sent
  * @param body the route's JSON body; a read takes none, and every write says it is JSON, with or without one
  * @returns the answer, or the status and the server's error; status 0 and "The factory did not answer." when it could not be reached
@@ -103,10 +103,11 @@ export function call<K extends keyof CockpitApi>(
  * The Stats page's numbers over the last `days` days, today included. Never throws.
  * @param days the period
  * @param fresh whether the server reads gh again instead of using what it kept (`?fresh=1`)
+ * @param target the one target to count; left out, all of them
  * @returns the stats, or the status and the server's error (status 0 when the factory could not be reached)
  */
-export function stats(days: 7 | 30 | 90, fresh = false): Promise<Answer<'GET /api/stats'>> {
-  return call('GET /api/stats', { days, fresh: fresh ? 1 : undefined });
+export function stats(days: 7 | 30 | 90, fresh = false, target?: string): Promise<Answer<'GET /api/stats'>> {
+  return call('GET /api/stats', { days, fresh: fresh ? 1 : undefined, target });
 }
 
 async function send<K extends keyof CockpitApi>(path: string, init: RequestInit): Promise<Answer<K>> {
@@ -173,10 +174,11 @@ export function history(fresh = false): Promise<Answer<'GET /api/history'>> {
 
 /**
  * One issue's runs in full, oldest first, with the owner's waits.
+ * @param target the name of the issue's target
  * @param issue the issue's number
  * @param fresh whether the server reads gh again instead of using what it kept (`?fresh=1`)
- * @returns the runs, or why they could not be read: a 404 when the issue has no run logs
+ * @returns the runs, or why they could not be read: a 404 when the issue has no run logs or the target is unknown
  */
-export function historyRun(issue: number, fresh = false): Promise<Answer<'GET /api/history/:issue'>> {
-  return call('GET /api/history/:issue', { issue, fresh: fresh ? 1 : undefined });
+export function historyRun(target: string, issue: number, fresh = false): Promise<Answer<'GET /api/history/:target/:issue'>> {
+  return call('GET /api/history/:target/:issue', { target, issue, fresh: fresh ? 1 : undefined });
 }

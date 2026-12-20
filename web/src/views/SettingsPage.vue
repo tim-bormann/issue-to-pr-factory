@@ -6,6 +6,7 @@ import BaseCard from '../components/base/BaseCard.vue';
 import BaseChip from '../components/base/BaseChip.vue';
 import AccessCard from '../components/settings/AccessCard.vue';
 import SettingRow from '../components/settings/SettingRow.vue';
+import { useRepoLink } from '../composables/useRepoLink';
 import { sourceTitle, trustText, whereToChange } from '../model/settings';
 import { useSettingsStore } from '../stores/settings';
 
@@ -14,7 +15,10 @@ const store = useSettingsStore();
 void store.load();
 
 const operating = computed(() => store.settings?.settings.filter((s) => s.editable) ?? []);
-const trust = computed(() => store.settings?.settings.filter((s) => !s.editable) ?? []);
+// The factory-wide settings the page only shows; a target's own, which the server marks, are on the Repos page.
+const trust = computed(() => store.settings?.settings.filter((s) => !s.editable && !s.perTarget) ?? []);
+const link = useRepoLink();
+// A factory-wide setting changes in local.mjs, unless a target's file still sets it: then in that file.
 const target = computed(() => String(store.settings?.settings.find((s) => s.key === 'target')?.value ?? '<target>'));
 </script>
 
@@ -60,7 +64,8 @@ const target = computed(() => String(store.settings?.settings.find((s) => s.key 
       <AppIcon
         name="shield"
         class="note-i"
-      /><span>These decide what runs, what the sandbox can reach and what merges without you. They change only in the file.</span>
+      /><span>These hold for every repo and change only in the file. What runs, what the sandbox can reach and what merges
+        without you are set per repo: see <RouterLink :to="link('/repos')">Repos</RouterLink>.</span>
     </div>
     <div
       v-for="s in trust"
@@ -69,7 +74,7 @@ const target = computed(() => String(store.settings?.settings.find((s) => s.key 
     >
       <span class="sn">{{ s.key }}</span>
       <span class="v">{{ trustText(s.value) }}</span>
-      <span class="where"><AppIcon name="lock" />change in <span class="mono">{{ whereToChange(s.source, target) }}</span></span>
+      <span class="where"><AppIcon name="lock" />change in <span class="mono">{{ whereToChange(s.source === 'target' ? 'target' : 'local', target) }}</span></span>
     </div>
   </BaseCard>
 </template>

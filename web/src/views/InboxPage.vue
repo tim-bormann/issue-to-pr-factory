@@ -9,13 +9,20 @@ import InboxError from '../components/inbox/InboxError.vue';
 import InboxSkeleton from '../components/inbox/InboxSkeleton.vue';
 import { useLayout } from '../composables/useLayout';
 import { type Filter, shown } from '../model/inbox';
-import { useInboxStore } from '../stores/inbox';
+import { useShownInbox } from '../composables/useShownInbox';
+import { itemKey, useInboxStore } from '../stores/inbox';
+import { useReposStore } from '../stores/repos';
 
 const store = useInboxStore();
+const repos = useReposStore();
+// What the repo filter keeps: the counts and lists below are of the chosen target only.
+const inRepo = useShownInbox();
+const all = inRepo.items;
+const backlog = computed(() => store.backlog.filter((b) => repos.shows(b.item.target)));
 const layout = useLayout();
 const filter = ref<Filter>('all');
-const items = computed(() => shown(store.items, filter.value, store.backlog));
-const count = (f: Filter) => shown(store.items, f, store.backlog).length;
+const items = computed(() => shown(all.value, filter.value, backlog.value));
+const count = (f: Filter) => shown(all.value, f, backlog.value).length;
 const FILTERS: [Filter, string][] = [['all', 'All'], ['stopped', 'Stopped'], ['setup', 'Setup'], ['ready', 'Ready'], ['backlog', 'Backlog']];
 /** What each filter keeps, shown on hover. */
 const KEEPS: Record<Filter, string> = {
@@ -28,10 +35,10 @@ const NONE: Record<Filter, string> = {
   backlog: 'No issue is in the backlog.',
 };
 // On a phone the page has no filters, only a Backlog toggle: it shows all, or the backlog.
-const kept = computed(() => (layout.value !== 'phone' ? items.value : filter.value === 'backlog' ? store.backlog : store.items));
+const kept = computed(() => (layout.value !== 'phone' ? items.value : filter.value === 'backlog' ? backlog.value : all.value));
 const onBacklog = computed(() => filter.value === 'backlog');
 // Nothing waits: All says so, and so does any other filter while the backlog is empty too. Backlog says it is empty.
-const nothing = computed(() => !store.count && (filter.value === 'all' || (!store.backlog.length && filter.value !== 'backlog')));
+const nothing = computed(() => !all.value.length && (filter.value === 'all' || (!backlog.value.length && filter.value !== 'backlog')));
 
 onMounted(() => void store.load());
 </script>
@@ -42,9 +49,9 @@ onMounted(() => void store.load());
       Inbox
     </h1>
     <span
-      v-if="store.count"
+      v-if="all.length"
       class="dim"
-    >{{ store.count }} wait for you · newest first</span>
+    >{{ all.length }} wait for you · newest first</span>
     <span class="grow" />
     <div
       v-if="layout !== 'phone' && !store.loading"
@@ -74,7 +81,7 @@ onMounted(() => void store.load());
         :title="onBacklog ? KEEPS.all : KEEPS.backlog"
         @click="filter = onBacklog ? 'all' : 'backlog'"
       >
-        Backlog <span class="mono">{{ store.backlog.length }}</span>
+        Backlog <span class="mono">{{ backlog.length }}</span>
       </button>
     </div>
   </div>
@@ -92,7 +99,7 @@ onMounted(() => void store.load());
   >
     <InboxCard
       v-for="entry in kept"
-      :key="`${entry.kind}-${entry.item.number}`"
+      :key="`${entry.kind}-${itemKey(entry.item)}`"
       :entry="entry"
     />
   </div>
@@ -108,7 +115,7 @@ onMounted(() => void store.load());
       :title="KEEPS.all"
       @click="filter = 'all'"
     >
-      Show all {{ store.count }}
+      Show all {{ all.length }}
     </BaseButton>
   </BaseCard>
 </template>
@@ -121,6 +128,6 @@ onMounted(() => void store.load());
 .filters button,.toggle button{font-size:var(--t-sm);padding:.3rem .7rem;border-radius:999px;border:1px solid var(--line-2);background:transparent;color:var(--text-2);cursor:pointer;display:inline-flex;gap:.4rem;align-items:center}
 .filters button[aria-pressed=true],.toggle button[aria-pressed=true]{background:var(--surface-3);color:var(--text);border-color:var(--text-3)}
 .icols{display:grid;grid-template-columns:repeat(auto-fill,minmax(26rem,1fr));gap:1rem;align-items:start}
-.icols.one{grid-template-columns:1fr}
+.icols.one{grid-template-columns:minmax(0,1fr)}
 .empty{padding:2.5rem 1.5rem;display:flex;flex-direction:column;align-items:center;gap:.6rem;text-align:center}
 </style>

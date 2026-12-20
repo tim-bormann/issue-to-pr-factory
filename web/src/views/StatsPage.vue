@@ -10,14 +10,20 @@ import StatsSkeleton from '../components/stats/StatsSkeleton.vue';
 import StatsTiles from '../components/stats/StatsTiles.vue';
 import { useCached } from '../composables/useCached';
 import { percentOfMost, weekRows } from '../model/stats';
+import { useReposStore } from '../stores/repos';
 import type { Stats } from '../types';
 
 type Days = 7 | 30 | 90;
 const PERIODS: Days[] = [7, 30, 90];
 
 const days = ref<Days>(30);
-// Each period is kept apart, so an answer for another period never shows under the one chosen.
-const read = useCached<Stats>(() => pathOf('GET /api/stats', { days: days.value }), (fresh) => readStats(days.value, fresh));
+const repos = useReposStore();
+// With the repo filter set, the numbers are that target's; one the factory does not serve has none, so none are asked,
+// nor before the state says which are served.
+const only = () => repos.only ?? undefined;
+// Each period and target is kept apart, so an answer for another never shows under the one chosen.
+const read = useCached<Stats>(() => (repos.pending || repos.notServed ? null : pathOf('GET /api/stats', { days: days.value, target: only() })),
+  (fresh) => readStats(days.value, fresh, only()));
 const stats = read.data;
 /** Only for a period with no numbers, and not while it is read again: then the skeleton shows. */
 const error = computed(() => (stats.value || read.loading.value || !read.error.value ? '' : `Could not load the stats: ${read.error.value}`));
@@ -82,14 +88,21 @@ const weeks = computed(() => {
     </div>
   </div>
   <p
-    v-if="error"
+    v-if="repos.notServed"
+    class="dim"
+    data-not-served
+  >
+    The factory does not serve {{ repos.only }} now, so it has no stats.
+  </p>
+  <p
+    v-else-if="error"
     role="alert"
     class="err"
   >
     {{ error }}
   </p>
   <StatsSkeleton
-    v-if="!stats && !error"
+    v-if="!stats && !error && !repos.notServed"
     :days="days"
   />
   <div
