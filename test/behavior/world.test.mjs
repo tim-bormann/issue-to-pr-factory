@@ -199,7 +199,9 @@ test('awaiting a factory that keeps polling fails after the exit limit with its 
   await assert.rejects(async () => { await f.exited; }, { message: /^the factory did not exit within 3 s\n--- factory output ---\n[\s\S]*0 eligible/ });
   assert.ok(Date.now() - t0 < 10_000, `took ${Date.now() - t0} ms`);
   await w.until(() => f.proc.exitCode !== null || f.proc.signalCode !== null, 5000, 'the factory to be stopped');
-  assert.equal(f.proc.signalCode, 'SIGKILL');
+  // Windows has no signals: taskkill /F ends the tree with exit code 1 (lib/exec.mjs killGroup).
+  if (process.platform === 'win32') assert.deepEqual([f.proc.exitCode, f.proc.signalCode], [1, null]);
+  else assert.equal(f.proc.signalCode, 'SIGKILL');
 });
 
 test('a factory nobody awaits outlives the exit limit without an unhandled rejection', async () => {

@@ -41,7 +41,8 @@ test('one bare start runs #1 in each target, one at a time with maxParallel 1, i
     const { api, web } = w.targets;
     for (const t of [api, web]) { assert.equal(t.issue(work(2)), 1); assert.equal(t.issue(work(3)), 2); }
     const f = w.serve();
-    await w.until(() => [api, web].every((t) => t.has(1, 'agent:done') && t.has(2, 'agent:done')), 60000, 'all four issues done');
+    // Four runs one after the other: on Windows each takes about 30 seconds under a full suite's load.
+    await w.until(() => [api, web].every((t) => t.has(1, 'agent:done') && t.has(2, 'agent:done')), 300_000, 'all four issues done');
     await w.until(() => f.output().split('✔ implement done').length === 5, 10000, 'the done lines');
     assert.match(startLine(f), /factory started for dennis-brutski\/api \(api\), dennis-brutski\/web \(web\) at \S+ — polling every 1s, up to 1 at a time$/);
     // One run at a time over both targets, and the targets in turns.
@@ -170,7 +171,7 @@ test('a target another factory serves stops the start; different targets run sid
     await w.until(() => LINK.test(first.output()) && polls(first) >= 1, 20000, 'the first factory');
     const all = w.serve();
     assert.equal(await all.exited, 1);
-    assert.match(all.output(), /already running \(pid \d+\)\..*target-web\/run\/factory\.lock/);
+    assert.match(all.output(), /already running \(pid \d+\)\..*target-web[\\/]run[\\/]factory\.lock/);
     assert.ok(!existsSync(join(w.targets.api.runDir, 'factory.lock')));
     const second = w.serve(['api', 'cli']);
     await w.until(() => LINK.test(second.output()) && polls(second) >= 1, 20000, 'the second factory');

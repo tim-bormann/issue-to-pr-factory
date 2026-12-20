@@ -168,7 +168,8 @@ test("a bot with an SSH remoteUrl stops the factory: git would push with the per
 });
 test('a bot with an https or a local remoteUrl starts; without a bot an SSH remoteUrl is fine', async () => {
   const withBot = (remoteUrl) => `export default { owner: 'alex', bot: 'alex-factory', remoteUrl: ${JSON.stringify(remoteUrl)} };\n`;
-  for (const remoteUrl of ['https://github.com/a/b.git', '/tmp/origin.git', 'file:///tmp/origin.git']) {
+  // join(tmp(), …): this system's own absolute path, C:\… on Windows (the behaviour tests' origin is one).
+  for (const remoteUrl of ['https://github.com/a/b.git', join(tmp(), 'origin.git'), 'file:///tmp/origin.git']) {
     assert.equal((await loadSettings('one', { factoryRoot: root({ one: target() }, withBot(remoteUrl)) })).remoteUrl, remoteUrl);
   }
   const local = "export default { owner: 'alex', remoteUrl: 'git@github.com:a/b.git' };\n";
