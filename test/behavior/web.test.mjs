@@ -657,7 +657,7 @@ test("with webToken 'file' and no terminal, the output holds no token, and the b
   const port = await new Promise((done) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = /** @type {import("node:net").AddressInfo} */ (s.address()).port; s.close(() => done(p)); }); });
   const w = await world({ settings: { webPort: port, webToken: 'file' }, home });
   try {
-    const shown = `cockpit: http://127.0.0.1:${port}/ (the link: npm run cockpit-link -- demo)`;
+    const shown = `cockpit: http://127.0.0.1:${port}/ (the link: npm run cockpit-link)`;
     const f = w.start();
     await w.until(() => f.output().includes(shown), 20000, 'the cockpit line');
     assert.doesNotMatch(f.output(), /[0-9a-f]{64}/, 'no token in the output');
