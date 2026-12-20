@@ -17,7 +17,7 @@ function root(targets) {
   return r;
 }
 const open = (number, o = {}) => ({ number, title: `Issue ${number}`, url: `u${number}`, body: '', labels: [], blockedBy: [],
-  subIssues: { total: 0, completed: 0 }, pullRequests: [], priority: null, effort: null, ...o });
+  subIssues: { total: 0, completed: 0 }, pullRequests: [], priority: null, effort: null, assignees: ['me'], ...o });
 const fakeGh = (byRepo) => ({
   listOpenIssues: async (cfg) => {
     if (!byRepo[cfg.repo]) throw new Error('gh cannot reach the repo');
@@ -46,6 +46,14 @@ test('ready issues come by priority, then effort, with both shown; skipped ones 
   const { report: [one] } = await runReady([], { factoryRoot: r, gh, remote: remote('') });
   assert.deepEqual(one.ready.map((i) => [i.number, i.priority, i.effort]), [[4, 'High', 'Low'], [3, 'High', 'High'], [2, 'Low', 'Low'], [1, null, null]]);
   assert.deepEqual(one.skipped, [{ number: 5, title: 'Issue 5', url: 'u5', priority: 'Urgent', effort: null, reason: 'has agent:done' }]);
+});
+
+test('an issue assigned to another bot, or to nobody, is skipped with why', async () => {
+  const r = root({ one: 'me/one' });
+  const gh = fakeGh({ 'me/one': [open(1, { assignees: ['tim-factory', 'me'] }), open(2, { assignees: ['tim-factory'] }), open(3, { assignees: [] })] });
+  const { report: [one] } = await runReady([], { factoryRoot: r, gh, remote: remote('') });
+  assert.deepEqual(one.ready.map((i) => i.number), [1]);
+  assert.deepEqual(one.skipped.map((i) => [i.number, i.reason]), [[2, 'not assigned to me'], [3, 'not assigned to me']]);
 });
 
 test('one target failing still reports the others', async () => {

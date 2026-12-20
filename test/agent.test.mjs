@@ -103,7 +103,7 @@ test('agentSettings lets the session read its own run folder, not the factory fo
   assert.ok(without.includes('/w/issue-1') && !without.includes(factoryRoot), 'without a run folder, only the worktree');
 });
 
-// On Windows Claude Code's sandbox does not start, and the factory's own account is the boundary (ADR 0013).
+// On Windows Claude Code's sandbox does not start, and the factory's own account is the boundary (ADR 0014).
 test('on Windows agentSettings asks for no sandbox, keeps the rules, and writes their paths as Claude Code matches them', () => {
   const s = agentSettings('C:\\runs\\a\\worktrees\\issue-1', { ...config, runDir: 'C:\\runs\\a', skillsDir: 'D:\\factory\\skills' }, 'win32');
   assert.equal(s.sandbox, undefined);

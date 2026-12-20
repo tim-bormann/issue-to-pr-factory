@@ -1,7 +1,6 @@
 <!-- prototype: liveWideH, liveConnectingH (Running and Waits for you; at 3200 px the last 30 days under Running, the inbox beside).
      The queue shows in the rail beside the page, as in the prototype, so it is not repeated here. -->
 <script setup lang="ts">
-import { computed } from 'vue';
 import { pathOf, stats as readStats } from '../api';
 import InboxCard from '../components/inbox/InboxCard.vue';
 import InboxEmpty from '../components/inbox/InboxEmpty.vue';
@@ -15,14 +14,21 @@ import PrChart from '../components/stats/PrChart.vue';
 import StatsTiles from '../components/stats/StatsTiles.vue';
 import { useCached } from '../composables/useCached';
 import { useMedia } from '../composables/useMedia';
-import { useCockpitStore } from '../stores/cockpit';
-import { useInboxStore } from '../stores/inbox';
+import { useRepoLink } from '../composables/useRepoLink';
+import { useShownInbox } from '../composables/useShownInbox';
+import { runKey, useCockpitStore } from '../stores/cockpit';
+import { itemKey, useInboxStore } from '../stores/inbox';
+import { useReposStore } from '../stores/repos';
 import { useSettingsStore } from '../stores/settings';
 import type { Stats } from '../types';
 
 const store = useCockpitStore();
-const runs = computed(() => store.runningOldestFirst);
 const inbox = useInboxStore();
+const repos = useReposStore();
+const link = useRepoLink();
+// What the repo filter keeps.
+const shown = useShownInbox();
+const runs = shown.running;
 // The idle limit under each card's "Since last step" comes from the settings.
 const settings = useSettingsStore();
 if (!settings.settings) void settings.load();
@@ -32,8 +38,10 @@ if (!settings.settings) void settings.load();
 // failed read keeps the last ones. They are kept with the Stats page's 30 days, so each shows the other's at once.
 const REREAD_MS = 5 * 60_000;
 const big = useMedia('(min-width: 3200px)');
-const key = () => (big.value ? pathOf('GET /api/stats', { days: 30 }) : null);
-const stats = useCached<Stats>(key, (fresh) => readStats(30, fresh), { every: REREAD_MS }).data;
+// With the repo filter set they are that target's; a target the factory does not serve has none.
+const only = () => repos.only ?? undefined;
+const key = () => (big.value && !repos.pending && !repos.notServed ? pathOf('GET /api/stats', { days: 30, target: only() }) : null);
+const stats = useCached<Stats>(key, (fresh) => readStats(30, fresh, only()), { every: REREAD_MS }).data;
 </script>
 
 <template>
@@ -57,7 +65,7 @@ const stats = useCached<Stats>(key, (fresh) => readStats(30, fresh), { every: RE
         >
           <RunCard
             v-for="run in runs"
-            :key="run.issue"
+            :key="runKey(run)"
             :run="run"
           />
         </div>
@@ -70,7 +78,7 @@ const stats = useCached<Stats>(key, (fresh) => readStats(30, fresh), { every: RE
         <div class="sec-h">
           <h2>Last 30 days</h2>
           <RouterLink
-            to="/stats"
+            :to="link('/stats')"
             class="faint all"
           >
             all stats
@@ -99,7 +107,7 @@ const stats = useCached<Stats>(key, (fresh) => readStats(30, fresh), { every: RE
           <span
             v-if="inbox.inbox"
             class="badge"
-          >{{ inbox.count }}</span>
+          >{{ shown.count.value }}</span>
         </div>
         <InboxSkeleton
           v-if="inbox.loading"
@@ -110,12 +118,12 @@ const stats = useCached<Stats>(key, (fresh) => readStats(30, fresh), { every: RE
           :error="inbox.error ?? ''"
         />
         <div
-          v-else-if="inbox.count"
+          v-else-if="shown.count.value"
           class="icols"
         >
           <InboxCard
-            v-for="entry in inbox.items"
-            :key="`${entry.kind}-${entry.item.number}`"
+            v-for="entry in shown.items.value"
+            :key="`${entry.kind}-${itemKey(entry.item)}`"
             :entry="entry"
             compact
           />

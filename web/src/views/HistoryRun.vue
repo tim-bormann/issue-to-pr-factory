@@ -1,31 +1,45 @@
 <!-- prototype: historyRunH, historyRunSkelH -->
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { historyRun, pathOf } from '../api';
 import AppIcon from '../components/base/AppIcon.vue';
 import BaseCard from '../components/base/BaseCard.vue';
 import BaseChip from '../components/base/BaseChip.vue';
 import IssueTag from '../components/base/IssueTag.vue';
+import RepoTag from '../components/base/RepoTag.vue';
 import MarkdownText from '../components/base/MarkdownText.vue';
 import MoreDetails from '../components/base/MoreDetails.vue';
 import RefreshStatus from '../components/base/RefreshStatus.vue';
+import RefusalList from '../components/base/RefusalList.vue';
 import HistoryRunSkeleton from '../components/history/HistoryRunSkeleton.vue';
 import { useCached } from '../composables/useCached';
 import { useNow } from '../composables/useNow';
+import { useRepoLink } from '../composables/useRepoLink';
 import { dateTime, duration, kindTitle, money } from '../model/format';
 import { autoMergeShown, lanesOf, outcomeShown, outcomeText, shownRun, timelineOf, waitedMs } from '../model/history';
 import { queuedWait } from '../model/inbox';
+import { refusalsOfRun } from '../model/refusals';
 import { useInboxStore } from '../stores/inbox';
+import { useReposStore } from '../stores/repos';
 import type { HistoryIssue } from '../types';
 
 const route = useRoute();
 const now = useNow();
+const repos = useReposStore();
+const link = useRepoLink();
+// /history/<target>/<issue>: the URL names both.
 const issue = computed(() => Number(route.params.issue));
-const read = useCached<HistoryIssue>(() => pathOf('GET /api/history/:issue', { issue: issue.value }), (fresh) => historyRun(issue.value, fresh));
+const target = computed(() => String(route.params.target ?? ''));
+const read = useCached<HistoryIssue>(
+  () => (target.value === '' ? null : pathOf('GET /api/history/:target/:issue', { target: target.value, issue: issue.value })),
+  (fresh) => historyRun(target.value, issue.value, fresh),
+);
 const told = read.data;
+// Not found: the target has no run logs for the issue.
 const notFound = computed(() => !told.value && read.status.value === 404);
 const error = computed(() => (told.value ? null : read.error.value));
+const runLink = (index: number) => link(`/history/${encodeURIComponent(target.value)}/${issue.value}`, { run: String(index) });
 
 const run = computed(() => (told.value ? shownRun(told.value.runs, typeof route.query.run === 'string' ? route.query.run : undefined) : undefined));
 const outcome = computed(() => (run.value ? outcomeShown(run.value.outcome) : null));
@@ -36,7 +50,7 @@ const inbox = useInboxStore();
 const queued = computed(() => {
   const runs = told.value?.runs ?? [];
   if (!run.value || run.value !== runs.at(-1) || run.value.outcome.kind !== 'stopped') return null;
-  const q = inbox.queuedAs(issue.value);
+  const q = inbox.queuedAs(issue.value, target.value);
   return q ? `Answered: queued, ${q.waitsFor.length ? queuedWait(q) : 'runs when a slot is free'}` : null;
 });
 const head = computed(() => (queued.value ? { mark: '↻', label: 'queued', tone: 'oc-unknown' } : outcome.value));
@@ -50,6 +64,7 @@ const merged = computed(() => {
 const rows = computed(() => (run.value ? timelineOf(run.value, now.value) : []));
 const lanes = computed(() => (run.value ? lanesOf(run.value, now.value) : []));
 const waited = computed(() => (run.value?.waits.length ? waitedMs(run.value, now.value) : null));
+const listed = ref(false);
 const last = computed(() => rows.value.filter((r) => r.kind !== 'wait').at(-1));
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -67,7 +82,7 @@ const FITS = 12;
     class="empty"
   >
     <b>Run not found.</b>
-    <RouterLink to="/history">
+    <RouterLink :to="link('/history')">
       Back to History
     </RouterLink>
   </BaseCard>
@@ -78,16 +93,19 @@ const FITS = 12;
   >
     <b>Could not load the run.</b>
     <span class="dim small">{{ error }}</span>
-    <RouterLink to="/history">
+    <RouterLink :to="link('/history')">
       Back to History
     </RouterLink>
   </BaseCard>
   <HistoryRunSkeleton v-else-if="!told" />
   <template v-else-if="run && outcome">
     <div class="crumb">
-      <RouterLink to="/history">History</RouterLink><span>/</span><span>#{{ told.issue }} {{ run.stage }}</span>
+      <RouterLink :to="link('/history')">History</RouterLink><span>/</span><template v-if="repos.several">
+        <span>{{ target }}</span><span>/</span>
+      </template><span>#{{ told.issue }} {{ run.stage }}</span>
     </div>
     <div class="head">
+      <RepoTag :target="target" />
       <IssueTag
         :issue="told.issue"
         big
@@ -124,7 +142,7 @@ const FITS = 12;
       <RouterLink
         v-for="r in told.runs"
         :key="r.index"
-        :to="{ path: `/history/${told.issue}`, query: { run: String(r.index) } }"
+        :to="runLink(r.index)"
         :aria-current="r.index === run.index ? 'page' : undefined"
         :title="`Show run ${r.index} of #${told.issue}`"
       >
@@ -158,7 +176,7 @@ const FITS = 12;
       </BaseCard>
       <BaseCard
         as="div"
-        title="What the run cost, estimated"
+        title="What the run cost: an estimate at API list price, not your bill"
       >
         <div class="lbl">
           cost
@@ -185,14 +203,30 @@ const FITS = 12;
         <div class="lbl">
           denied
         </div>
-        <div
-          class="v"
-          :class="run.usage.denials ? 'denied' : 'faint'"
+        <button
+          v-if="run.usage.denials"
+          type="button"
+          class="v denied"
+          :aria-expanded="listed"
+          @click="listed = !listed"
         >
-          {{ run.usage.denials ?? 0 }}
+          {{ run.usage.denials }}
+        </button>
+        <div
+          v-else
+          class="v faint"
+        >
+          0
         </div>
       </BaseCard>
     </div>
+    <BaseCard
+      v-if="listed && run.usage.denials"
+      class="listed"
+      aria-label="Denied"
+    >
+      <RefusalList :refusals="refusalsOfRun(run)" />
+    </BaseCard>
     <div class="split">
       <BaseCard aria-label="Timeline">
         <div class="card-h">
@@ -399,6 +433,8 @@ const FITS = 12;
 .sum .card{padding:.8rem 1rem}.sum .v{font-family:var(--f-mono);font-size:var(--t-xl);font-weight:500;margin-top:.2rem}
 .sum .waited{border-color:color-mix(in srgb,var(--wait) 40%,transparent)}.sum .waited .v{color:var(--wait)}
 .denied{color:var(--wait)}
+button.denied{display:block;width:100%;text-align:left;padding:0;border:0;background:none;cursor:pointer;text-decoration:underline dotted;text-underline-offset:.2em}
+.listed{padding:.8rem 1rem}
 .split{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:1rem;align-items:start}
 .side{display:flex;flex-direction:column;gap:1rem}
 .card-h{display:flex;align-items:center;gap:.6rem;padding:.7rem 1rem;border-bottom:1px solid var(--line);flex-wrap:wrap}

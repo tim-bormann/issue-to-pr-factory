@@ -164,3 +164,19 @@ describe('draft pull requests', () => {
     }
   });
 });
+
+// One factory serves several targets: a line about one names it first (ADR 0012). It looks as the line without it.
+for (const [msg, icon, tone] of cases.filter(([m]) => /^(#\d+ |warning: |could not )/.test(m))) {
+  test(`look with a target: job-search ${msg.split('\n')[0]}`, () => {
+    assert.deepEqual(look(`job-search ${msg}`), { icon, tone });
+  });
+}
+
+test('logLine keeps the target in front of the issue number', () => {
+  const { FORCE_COLOR } = process.env;
+  delete process.env.FORCE_COLOR;
+  try {
+    assert.equal(logLine('12:00:00', 'job-search #12 implement started', notTerminal()), '12:00:00  ▶ job-search #12 implement started');
+    assert.equal(logLine('12:00:00', 'job-search warning: x is off', notTerminal()), '12:00:00  ⚠ job-search warning: x is off');
+  } finally { if (FORCE_COLOR !== undefined) process.env.FORCE_COLOR = FORCE_COLOR; }
+});

@@ -10,7 +10,8 @@ const RULE = '(?:\u001b\\[2m)?─+(?:\u001b\\[22m)?'; // dim on a terminal
 const tty = { isTTY: true, setRawMode() {} };
 
 // A terminal: what was written (one entry per write), its width, and a keyboard in raw mode or not.
-function term({ columns = 80 } = {}) {
+/** @param {{ columns?: number, targets?: string[], stop?: (n: number, target?: string) => boolean | string[] }} [opts] */
+function term({ columns = 80, ...more } = {}) {
   const out = Object.assign(new PassThrough(), { isTTY: true, columns, writes: /** @type {string[]} */ ([]) });
   out.write = (/** @type {any} */ s) => { out.writes.push(String(s)); return true; };
   const input = Object.assign(new PassThrough(), { isTTY: true, raw: false, setRawMode: (v) => { input.raw = v; return input; } });
@@ -20,7 +21,7 @@ function term({ columns = 80 } = {}) {
   const stopped = [];
   const stop = (n) => [228, 221].includes(n) && stopped.push(n) > 0;
   let interrupts = 0;
-  const live = terminalLog({ show, out, input, env: { TERM: 'xterm-256color' }, stop, onInterrupt: () => { interrupts += 1; }, now: clock.now });
+  const live = terminalLog({ show, out, input, env: { TERM: 'xterm-256color' }, stop, onInterrupt: () => { interrupts += 1; }, now: clock.now, ...more });
   const log = (msg) => { const line = show(T, msg); if (line !== null) live.print(line); };
   const key = (k) => input.emit('data', Buffer.from(k));
   return { out, input, clock, show, live, log, key, stopped, interrupts: () => interrupts };
@@ -194,5 +195,54 @@ test('Ctrl-C in raw mode is handed on as an interrupt, also while asking', noCol
   assert.equal(s.interrupts(), 1);
   s.key('k'); s.key('\x03');
   assert.equal(s.interrupts(), 2);
+  s.live.close();
+}));
+
+// Several targets: `k` asks for "target #issue"; run is which issues run where.
+const severalTerm = (runs) => {
+  const stopped = [];
+  const stop = (n, target) => {
+    const having = Object.keys(runs).filter((t) => runs[t].includes(n) && (target === undefined || t === target));
+    if (having.length > 1) return having;
+    return having.length === 1 && stopped.push([having[0], n]) > 0;
+  };
+  return { ...term({ columns: 120, targets: ['web', 'my app'], stop }), stopped };
+};
+test('with several targets, k asks for target #issue and stops that one', noColour((t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const s = severalTerm({ web: [1], 'my app': [1] });
+  s.key('k');
+  assert.match(s.out.writes.at(-1), /stop which session\? target #issue: ▏ +\(Enter stops it, Esc cancels\)/);
+  s.key('my app #12\x7f');
+  assert.match(s.out.writes.at(-1), /target #issue: my app #1▏/);
+  s.key('\r');
+  assert.deepEqual(s.stopped, [['my app', 1]]);
+  assert.match(s.out.writes.at(-1), /\nstopping my app #1\u001b\[1A\r$/);
+  s.live.close();
+}));
+test('with several targets, the number alone works when one target runs it, else it asks for the target', noColour((t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const s = severalTerm({ web: [1, 2], 'my app': [1] });
+  s.key('k'); s.key('#2\r');
+  s.key('k'); s.key('2\r');
+  assert.deepEqual(s.stopped, [['web', 2], ['web', 2]]);
+  assert.match(s.out.writes.at(-1), /\nstopping #2\u001b\[1A\r$/);
+  s.key('k'); s.key('#1\r');
+  assert.equal(s.stopped.length, 2);
+  assert.match(s.out.writes.at(-1), /\n#1 runs in web and my app: type the target too, like web #1; nothing stopped\u001b\[1A\r$/);
+  s.live.close();
+}));
+test('with several targets, an answer that names no running session stops nothing', noColour((t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const s = severalTerm({ web: [1] });
+  s.key('k'); s.key('my app #1\r');
+  assert.match(s.out.writes.at(-1), /no running session my app #1: nothing stopped/);
+  for (const answer of ['web', 'web1', '']) {
+    s.key('k'); s.key(`${answer}\r`);
+    assert.ok(s.out.writes.at(-1).includes(`"${answer}" is not a target and an issue, like web #12: nothing stopped`), answer);
+  }
+  s.key('k'); s.key('\x1b[A'); s.key('\t');
+  assert.match(s.out.writes.at(-1), /target #issue: ▏/);
+  assert.deepEqual(s.stopped, []);
   s.live.close();
 }));

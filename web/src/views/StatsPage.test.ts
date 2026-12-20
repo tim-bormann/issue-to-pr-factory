@@ -213,6 +213,7 @@ test('before the first answer, the tiles and charts are a busy skeleton and the 
 
 test('a second visit shows the kept numbers at once, and says how old they are', async () => {
   // The page's clock is shared and keeps real time while earlier pages stay mounted, so this test reads close to it.
+  // A tick can land while the time is set back, and the clock keeps that time until its next tick.
   const NOW = Date.now();
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW - 3.5 * 60_000);
@@ -226,7 +227,7 @@ test('a second visit shows the kept numbers at once, and says how old they are',
   vi.setSystemTime(NOW);
   const page = mount(StatsPage, { global: { plugins: [pinia] } });
   expect(page.find('.tile').exists()).toBe(true);
-  expect(page.find('.head').text()).toContain('updated 3 min ago');
+  await vi.waitFor(() => expect(page.find('.head').text()).toContain('updated 3 min ago'), { timeout: 2000 });
   vi.useRealTimers();
 });
 

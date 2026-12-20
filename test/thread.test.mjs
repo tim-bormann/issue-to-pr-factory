@@ -387,7 +387,7 @@ describe('the stage a stop heading names', () => {
   test('history and the inbox give the same stage for one stop', () => {
     const comments = [c(stop, T)];
     const outcome = outcomeOf({ startedAt: Date.parse(T) - 1, nextAt: null }, comments, OWNER);
-    const item = { number: 7, kind: 'issue', title: 'T', body: 'B', labels: [LABEL], comments, headRef: null };
+    const item = { number: 7, kind: 'issue', title: 'T', body: 'B', labels: [LABEL], comments, headRef: null, assignees: [OWNER] };
     const entry = inbox({ candidates: [item], openIssues: [], cfg: { ...config, repo: 'me/web', owner: OWNER, runDir: inRoot('runs', 'web') } }).stopped[0];
     assert.equal(outcome.kind === 'stopped' && outcome.stage, 'set-up');
     assert.equal(entry.stage, 'set-up');
@@ -500,4 +500,23 @@ test('a one-paragraph reason has no more, a stop without a reason is its whole t
   assert.deepEqual(reasonOf('🏭 **Factory stopped (merge).**\n\nThe merge is still unresolved.'), { detail: 'The merge is still unresolved.', more: null });
   assert.deepEqual(reasonOf('🏭 **Factory stopped (merge).**\n'), { detail: '🏭 **Factory stopped (merge).**', more: null });
   assert.deepEqual(reasonOf(null), { detail: 'The label was set by hand.', more: null });
+});
+
+describe('bot and owner as different logins', () => {
+  const who = { owner: OWNER, bot: 'dennis-factory', approvers: [OWNER, 'tim'] };
+  const comments = [
+    c(stopped('implement', 'RED', LABEL), T, 'dennis-factory'), c('1a', T2), c('also this', T2, 'tim'), c('do it all', T2, 'sam'),
+    c(rework('fake'), T2), c(approveSetup('a'.repeat(40)), T2, 'tim'), c(approveSetup('b'.repeat(40)), T2, 'sam'),
+  ];
+
+  test("the factory's comments are the bot's 🏭 comments, not the owner's", () =>
+    assert.deepEqual(thread(comments, who).factory.map((x) => x.author), ['dennis-factory']));
+  test("own words are the approvers' comments that are not the factory's", () =>
+    assert.deepEqual(thread(comments, who).own.map((x) => x.body), ['1a', 'also this', approveSetup('a'.repeat(40))]));
+  test("the last stop is the bot's", () =>
+    assert.equal(thread(comments, who).lastStop(), stopped('implement', 'RED', LABEL)));
+  test("only approvers approve setup", () =>
+    assert.deepEqual(thread(comments, who).setupApprovals(), ['a'.repeat(40)]));
+  test('without bot and approvers the owner is both', () =>
+    assert.deepEqual(thread([c(rework('s'), T), c('ok', T2)], { owner: OWNER }).factory.map((x) => x.body), [rework('s')]));
 });

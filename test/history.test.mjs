@@ -404,4 +404,10 @@ describe('pullRequestWithMerge', () => {
     assert.equal(pullRequestWithMerge(named, [c(told, 'mallory')], merge, OWNER).autoMerged, false);
     assert.equal(pullRequestWithMerge(named, [c(`quoted: ${told}`)], merge, OWNER).autoMerged, false);
   });
+
+  test("with a bot, auto-merge's comment is the bot's", () => {
+    const told = mergedByAutoMerge('abcdef1234', iso(H)), who = { owner: OWNER, bot: 'dennis-factory' };
+    assert.equal(pullRequestWithMerge(named, [c(told, 'dennis-factory')], merge, who).autoMerged, true);
+    assert.equal(pullRequestWithMerge(named, [c(told)], merge, who).autoMerged, false);
+  });
 });

@@ -12,10 +12,8 @@ let timer: ReturnType<typeof setInterval> | undefined;
  */
 export function useNow(): Readonly<Ref<number>> {
   const store = useCockpitStore();
-  if (users++ === 0) {
-    now.value = Date.now();
-    timer = setInterval(() => { now.value = Date.now(); }, 1000);
-  }
+  now.value = Date.now(); // a new user must not show the age of the last tick
+  if (users++ === 0) timer = setInterval(() => { now.value = Date.now(); }, 1000);
   if (getCurrentScope()) {
     onScopeDispose(() => {
       if (--users === 0) clearInterval(timer);

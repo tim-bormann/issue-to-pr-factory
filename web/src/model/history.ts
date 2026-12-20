@@ -22,7 +22,7 @@ export interface HistoryFilter { q: string; stage: string; outcome: string }
  * @param filter the search finds an issue's number (with or without `#`) or part of its title, in any case
  * @returns the runs that match
  */
-export function filterRuns(runs: HistoryItem[], filter: HistoryFilter): HistoryItem[] {
+export function filterRuns<T extends HistoryItem>(runs: T[], filter: HistoryFilter): T[] {
   const q = filter.q.trim().toLowerCase().replace(/^#/, '');
   return runs.filter((r) => (filter.stage === 'all' || r.stage === filter.stage)
     && (filter.outcome === 'all' || r.outcome.kind === filter.outcome)

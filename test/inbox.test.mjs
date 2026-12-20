@@ -13,7 +13,7 @@ const cfg = { ...config, target: 'web', repo: 'me/web', runDir: inRoot('runs', '
 const at = (h) => `2026-11-01T${String(h).padStart(2, '0')}:00:00Z`;
 const says = (body, h, author = OWNER) => ({ author, body, at: at(h) });
 const item = (number, comments = [], o = {}) => ({ number, kind: 'issue', title: `Item ${number}`, body: `Body ${number}`,
-  labels: [NEEDS], comments, headRef: null, ...o });
+  labels: [NEEDS], comments, headRef: null, author: OWNER, assignees: [OWNER], ...o });
 const one = (candidates) => inbox({ candidates, openIssues: [], cfg }).stopped[0];
 
 const SHA = 'a'.repeat(40);
@@ -177,7 +177,7 @@ test('items without agent:needs-human are not stopped', () => {
 test('ready: the issues readiness lets through, in sortReady order, with the whole body', () => {
   const issue = (number, o = {}) => ({ number, title: `Issue ${number}`, url: `https://github.com/me/web/issues/${number}`,
     body: `Body ${number}`, labels: [], blockedBy: [], subIssues: { total: 0, completed: 0 }, pullRequests: [],
-    priority: null, effort: null, ...o });
+    priority: null, effort: null, assignees: [OWNER], ...o });
   const openIssues = [
     issue(1, { priority: 'Low' }),
     issue(2, { priority: 'Urgent', effort: 'High' }),
@@ -194,7 +194,7 @@ test('ready: the issues readiness lets through, in sortReady order, with the who
 test('backlog: the open issues with the backlog label, shaped and sorted like ready, and not in ready', () => {
   const issue = (number, o = {}) => ({ number, title: `Issue ${number}`, url: `https://github.com/me/web/issues/${number}`,
     body: `Body ${number}`, labels: [], blockedBy: [], subIssues: { total: 0, completed: 0 }, pullRequests: [],
-    priority: null, effort: null, ...o });
+    priority: null, effort: null, assignees: [OWNER], ...o });
   const openIssues = [
     issue(1),
     issue(2, { labels: ['backlog'], priority: 'Low', body: 'x'.repeat(700) }),
@@ -208,10 +208,37 @@ test('backlog: the open issues with the backlog label, shaped and sorted like re
   assert.equal(backlog[1].body, 'x'.repeat(700));
 });
 
+test("ready and backlog: only the issues assigned to the factory's bot, not another bot's or nobody's", () => {
+  const issue = (number, o = {}) => ({ number, title: `Issue ${number}`, url: `https://github.com/me/web/issues/${number}`,
+    body: `Body ${number}`, labels: [], blockedBy: [], subIssues: { total: 0, completed: 0 }, pullRequests: [],
+    priority: null, effort: null, ...o });
+  const bot = { ...cfg, bot: 'web-factory' };
+  const openIssues = [
+    issue(1, { assignees: ['web-factory'] }),
+    issue(2, { assignees: ['other-factory'] }),
+    issue(3, { assignees: [] }),
+    issue(4, { assignees: ['someone', 'web-factory'] }),
+    issue(5, { labels: ['backlog'], assignees: ['web-factory'] }),
+    issue(6, { labels: ['backlog'], assignees: ['other-factory'] }),
+    issue(7, { labels: ['backlog'] }),
+  ];
+  const { ready, backlog } = inbox({ candidates: [], openIssues, cfg: bot });
+  assert.deepEqual(ready.map((r) => r.number), [1, 4]);
+  assert.deepEqual(backlog.map((r) => r.number), [5]);
+});
+
+test('open: the numbers of all open issues, labelled or not', () => {
+  const issue = (number, o = {}) => ({ number, title: `Issue ${number}`, url: `https://github.com/me/web/issues/${number}`,
+    body: `Body ${number}`, labels: [], blockedBy: [], subIssues: { total: 0, completed: 0 }, pullRequests: [],
+    priority: null, effort: null, ...o });
+  const openIssues = [issue(4), issue(2, { labels: ['backlog'] }), issue(9, { labels: [NEEDS] }), issue(7, { labels: [config.triggers.implement] })];
+  assert.deepEqual(inbox({ candidates: [], openIssues, cfg }).open, [4, 2, 9, 7]);
+});
+
 // A labelled issue as gh.listCandidates gives it: the owner put the trigger on.
 const labelled = (number, o = {}) => ({ number, kind: 'issue', title: `Item ${number}`, body: `Body ${number}`, author: OWNER,
   bodyEditedAt: null, labels: [config.triggers.implement], labelEvents: [{ label: config.triggers.implement, actor: OWNER, at: at(1) }],
-  renames: [], comments: [], blockedBy: [], priority: null, effort: null, headRef: null, url: null, ...o });
+  renames: [], comments: [], blockedBy: [], priority: null, effort: null, headRef: null, url: null, assignees: [OWNER], ...o });
 
 test('queued: the labelled items that would run or wait, in the loop\'s order, with their stage and what they wait for', () => {
   const candidates = [
@@ -241,6 +268,11 @@ test('queued: leaves out parked, state-labelled and unlabelled items', () => {
   assert.deepEqual(inbox({ candidates, openIssues: [], cfg }).queued.map((q) => q.number), [5]);
 });
 
+test("queued: leaves out issues assigned to another bot or to nobody", () => {
+  const candidates = [labelled(1, { assignees: ['tim-factory'] }), labelled(2, { assignees: [] }), labelled(3, { assignees: [OWNER] })];
+  assert.deepEqual(inbox({ candidates, openIssues: [], cfg }).queued.map((q) => q.number), [3]);
+});
+
 test('queued: a factory pull request keeps its own url', () => {
   const pr = labelled(9, { kind: 'pr', labels: [config.triggers.review], headRef: 'factory/issue-4', headRepo: 'me/web',
     url: 'https://github.com/me/web/pull/9', labelEvents: [{ label: config.triggers.review, actor: OWNER, at: at(1) }] });
@@ -258,7 +290,7 @@ test('queued: each item names its slot, the issue a factory pull request belongs
 
 test('a needs-decision stop carries the explore write-up, any other stop none', () => {
   const at = '2026-12-08T00:00:00Z';
-  const of = (reason) => one([{ number: 1, kind: 'issue', title: 't', body: '', labels: [NEEDS], headRef: null, comments: [
+  const of = (reason) => one([{ number: 1, kind: 'issue', title: 't', body: '', labels: [NEEDS], headRef: null, assignees: [cfg.owner], comments: [
     { author: cfg.owner, body: explore('Use knip.', false, false), at },
     { author: cfg.owner, body: stopped('explore', reason, NEEDS), at },
   ] }]);

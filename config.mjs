@@ -1,7 +1,12 @@
 // Shared defaults. Each target (targets/<name>.mjs) sets repo and baseBranch and overrides the rest.
+// Keys marked [factory] are the factory's for every target (ADR 0012): set them in local.mjs, not in a target file or
+// a target's part of local.mjs (a startup warning says so). The others: also webPort, webHost, maxParallelChecks
+// and the local block (defaults in lib/settings.mjs).
 export const config = {
-  owner: null, // GitHub login whose labels and comments count; gh must be logged in as it. Required: set yours in local.mjs
-  ownerName: null, // what the prompts call you; null = your owner login
+  owner: null, // [factory] GitHub login whose labels and comments count; gh must be logged in as it. Required: set yours in local.mjs
+  ownerName: null, // [factory] what the prompts call you; null = your owner login
+  approvers: null, // GitHub logins whose trigger labels, issue edits and comments count; null = [owner]
+  bot: null, // [factory] the factory's machine account, logged in to gh in ~/.config/gh/factory; null = owner (one account for both)
   remoteUrl: null, // null = https://github.com/<repo>.git
   runDir: null, // null = runs/<target>
   setup: [], // [cmd, [args]] run before the first agent session, confined, with network
@@ -14,12 +19,12 @@ export const config = {
   runtimeRead: ['~/.nvm'], // home folders everything may read (the Node install)
   sandboxRead: [], // extra home folders agents, setup and checks may read
   setupWrite: [], // caches setup may write ('{runDir}/…' keeps them per target, never your own)
-  privateSources: [], // private git repositories setup takes dependencies from, [{ url, via: 'mirror' | 'token' }] (ADR 0012); from the settings files only, never the page
+  privateSources: [], // private git repositories setup takes dependencies from, [{ url, via: 'mirror' | 'token' }] (ADR 0013); from the settings files only, never the page
   setupTokenFile: null, // the file with the read-only token for privateSources via token; usually in local.mjs, since it is about your machine
   protectedFiles: [], protectedDirs: [], testDirs: [],
   testSupport: [], // fakes and contract tests in testDirs agents are asked to extend: lines only added there are a note, not a draft
-  pollSec: 300,
-  maxParallel: 2,
+  pollSec: 300, // [factory]
+  maxParallel: 2, // [factory]
   confidenceThreshold: 70,
   maxTurns: 150,
   turns: { gate: 30, review: 60, explore: 80, implement: 80 }, // turns per session type; a type not listed gets maxTurns

@@ -237,3 +237,9 @@ test('an open Stop popup does not move to the next run when the shown run ends',
   expect(desk.find('.head .tag').text()).toBe('#13');
   expect(desk.find('[role=dialog]').exists()).toBe(false);
 });
+
+test("the issue link goes to the run's own repo, or the factory's when the run names none", async () => {
+  const link = async (run: Run) => (await mountDesk([run])).desk.find('.meta a').attributes('href');
+  expect(await link(makeRun({ issue: 12, target: 'api', repo: 'acme/api' }))).toBe('https://github.com/acme/api/issues/12');
+  expect(await link(makeRun({ issue: 12 }))).toBe('https://github.com/acme/score-pad/issues/12');
+});

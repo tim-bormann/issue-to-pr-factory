@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { cockpit } from '../lib/cockpit.mjs';
+import { targetHalted, targetLeftOut } from '../lib/log-lines.mjs';
 
 const repo = 'o/r';
 const fresh = (lines = []) => {
@@ -298,6 +299,13 @@ describe('usage', () => {
     assert.deepEqual(usage(run(c)), { sessions: 1, tokensIn: 0, cachedIn: 0, tokensOut: 0, costUsd: 0, denials: 0 });
   });
 
+  test('a local run counts its denied calls, from a session that ended and from a killed one', () => {
+    const c = started();
+    c.feed('#12 gate session ended · 3 turns · 41s · 12k in · 3.4k out · local · 1 denied', 2);
+    c.feed('#12 implement session ended · 2 denied', 3);
+    assert.deepEqual(usage(run(c)), { sessions: 2, tokensIn: 0, cachedIn: 0, tokensOut: 0, costUsd: 0, denials: 3 });
+  });
+
   test('a session ended line ends the session', () => {
     const c = fresh([['#12 implement started', 1], ['#12 implement session started', 2]]);
     c.feed('#12 implement session ended', 3);
@@ -411,5 +419,55 @@ describe('next check', () => {
     const c = fresh([['0 eligible', T]]);
     assert.equal(c.state().nextCheckAt, null);
     assert.equal(c.feed('0 eligible', T + 1), false);
+  });
+});
+
+describe('a target in front of the line (one factory, several targets)', () => {
+  test('the lines of a run are read as without the target, and the run keeps it', () => {
+    const c = fresh([
+      ['job-search #12 implement started (Fix)', 1], ['job-search #12 implement session started', 2], ['job-search #12 implement step: npm test', 3],
+      ['job-search #12 implement session ended · 1 turn · 5s · 812 in · 40 out', 4], ['job-search #12 factory step: checks', 5],
+      ['job-search #12 checks failed, starting a fix session', 6], ['job-search #12 implement parked: no', 7],
+    ]);
+    const r = run(c);
+    assert.deepEqual([r.target, r.stage, r.title, r.status, r.end, r.sessions, r.tokensIn], ['job-search', 'implement', 'Fix', 'parked', 'no', 1, 812]);
+    assert.deepEqual(r.steps.map((s) => [s.name, s.failed]), [['implement', false], ['checks', true]]);
+  });
+
+  test('#12 running in two targets is two runs, and each line goes to its own target\'s run', () => {
+    const c = fresh([
+      ['web #12 implement started (Fix web)', 1], ['api #12 explore started (Fix api)', 2],
+      ['api #12 explore step: reading', 3], ['web #12 implement parked: no', 4],
+    ]);
+    const runs = c.state().runs.map((r) => [r.target, r.issue, r.stage, r.status, r.step]);
+    assert.deepEqual(runs, [['api', 12, 'explore', 'running', 'reading'], ['web', 12, 'implement', 'parked', null]]);
+  });
+
+  test('a run started again in another target leaves the first target\'s run as it is', () => {
+    const c = fresh([['web #12 implement started (Fix)', 1], ['web #12 implement done', 2], ['api #12 implement started (Fix)', 3]]);
+    assert.deepEqual(c.state().runs.map((r) => [r.target, r.status]), [['api', 'running'], ['web', 'done']]);
+  });
+
+  test('a warning about a target is kept as its text', () => {
+    assert.deepEqual(fresh([['job-search warning: x is off', 1]]).state().warnings, ['x is off']);
+  });
+
+  test('a halted target is a warning that names it, why, and that the others go on', () => {
+    const c = fresh([[targetHalted('web', 'git config was changed\nin two places', ['api', 'cli']), 1], [targetLeftOut('api', 'no clone', []), 2]]);
+    assert.deepEqual(c.state().warnings, ['target web halted until the next start, api and cli go on: git config was changed', 'target api left out until the next start: no clone']);
+  });
+
+  test('each run has its target\'s repo, when the factory gives the repos', () => {
+    const c = cockpit({ repo: '2 repos', repos: { web: 'me/web', api: 'me/api' } });
+    for (const t of ['web', 'api']) c.feed(`${t} #12 implement started`, 1);
+    assert.deepEqual(c.state().runs.map((r) => r.repo), ['me/web', 'me/api']);
+    assert.equal('repo' in run(fresh([['web #12 implement started', 1]])), false);
+  });
+
+  test('the state names the served targets, and which target each warning is about', () => {
+    const c = cockpit({ repo: '2 repos', repos: { web: 'me/web', api: 'me/api' } });
+    for (const line of ['warning: local.mjs reads process.argv', 'api warning: setup runs with the full network', 'cli warning: not served']) c.feed(line, 1);
+    assert.deepEqual(c.state().targets, [{ target: 'web', repo: 'me/web' }, { target: 'api', repo: 'me/api' }]);
+    assert.deepEqual(c.state().warningTargets, [null, 'api', null]);
   });
 });

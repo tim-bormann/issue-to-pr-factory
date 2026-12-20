@@ -10,7 +10,7 @@ import { readSessions } from './lib/sessions.mjs';
 import { forEachTarget } from './lib/settings.mjs';
 import { run } from './lib/exec.mjs';
 import { thread, autoMergedPull, isCountedStop, isRework, stopLabel } from './lib/thread.mjs';
-import { after, countPullRequests, groupStops } from './lib/counts.mjs';
+import { after, countPullRequests, groupStops, factoryPulls } from './lib/counts.mjs';
 import { same } from './lib/text.mjs';
 import * as prBody from './lib/pr-body.mjs';
 import { paint } from './lib/look.mjs';
@@ -23,7 +23,7 @@ const under = heading('');
 
 // The owner's Auto-merge comments, and how many of those pull requests a merged revert undid.
 // `prs` carry titles: GitHub's revert button opens a pull request titled Revert "<title>". Pure.
-const handedOver = (comments, cfg, since) => thread(comments, cfg.owner).factory.filter((c) => after(c.at, since)).map((c) => autoMergedPull(c.body)).filter((n) => n !== null);
+const handedOver = (comments, cfg, since) => thread(comments, cfg).factory.filter((c) => after(c.at, since)).map((c) => autoMergedPull(c.body)).filter((n) => n !== null);
 export function countAutoMerges(comments, prs, cfg, since = null) {
   const handed = handedOver(comments, cfg, since);
   const reverts = new Set(prs.filter((p) => p.merged && same(p.repo, cfg.repo)).map((p) => p.title));
@@ -42,13 +42,13 @@ export const formatAutoMerges = (a) => `${under}auto-merged ${a.autoMerged} · r
  * whenever they were made, and the median wait from opened to merged. Pure.
  * @param {{ number: number, ref: string, repo: string, at: string, mergedAt: string }[]} merged
  * @param {OnComment[]} comments
- * @param {{ owner: string, repo?: string }} cfg
+ * @param {{ owner: string, bot?: string | null, repo?: string }} cfg
  * @param {string | null} [since] YYYY-MM-DD; only pull requests opened from then count
  */
 export function countReviewLoad(merged, comments, cfg, since = null) {
-  const ours = merged.filter((p) => issueOfBranch(p.ref) !== null && same(p.repo, cfg.repo) && after(p.at, since));
+  const ours = factoryPulls(merged, cfg).filter((p) => after(p.at, since));
   // Each comment counts once, even when two merged pull requests come from the same issue.
-  const steps = thread(comments, cfg.owner).factory.filter((c) => (isRework(c.body) || isCountedStop(c.body))
+  const steps = thread(comments, cfg).factory.filter((c) => (isRework(c.body) || isCountedStop(c.body))
     && ours.some((p) => c.on === p.number || c.on === issueOfBranch(p.ref))).length;
   const waits = ours.map((p) => Date.parse(p.mergedAt) - Date.parse(p.at)).sort((a, b) => a - b);
   const mid = Math.floor(waits.length / 2);
@@ -71,24 +71,24 @@ const gateGroup = (body) => {
   return n >= 90 ? '90+' : n >= 80 ? '80–89' : n >= 70 ? '70–79' : 'other';
 };
 /**
- * Closed factory pull requests by gate confidence and outcome, and the "not clear enough" stops.
- * @param {{ number: number, ref: string, repo: string, state: string, merged: boolean, at: string }[]} prs
+ * This factory's closed pull requests by gate confidence and outcome, and the "not clear enough" stops.
+ * @param {{ number: number, ref: string, repo: string, state: string, merged: boolean, at: string, author?: string }[]} prs
  * @param {{ number: number, body: string }[]} bodies
  * @param {OnComment[]} commentsOn
  * @param {OnComment[]} comments
- * @param {{ owner: string, repo?: string }} cfg
+ * @param {{ owner: string, bot?: string | null, repo?: string }} cfg
  * @param {string | null} [since] YYYY-MM-DD; only pull requests opened, and stops made, from then count
  */
 export function countGate(prs, bodies, commentsOn, comments, cfg, since = null) {
   const groups = new Map(GATE_GROUPS.map((g) => [g, [0, 0, 0]]));
-  const reworks = thread(commentsOn, cfg.owner).factory.filter((c) => isRework(c.body));
+  const reworks = thread(commentsOn, cfg).factory.filter((c) => isRework(c.body));
   const reworked = (p) => reworks.some((c) => c.on === p.number || c.on === issueOfBranch(p.ref));
-  for (const p of prs) {
-    if (issueOfBranch(p.ref) === null || !same(p.repo, cfg.repo) || !after(p.at, since) || p.state === 'open') continue;
+  for (const p of factoryPulls(prs, cfg)) {
+    if (!after(p.at, since) || p.state === 'open') continue;
     const row = groups.get(gateGroup(bodies.find((b) => b.number === p.number)?.body));
     row[!p.merged ? 2 : reworked(p) ? 1 : 0] += 1;
   }
-  const stops = thread(comments, cfg.owner).factory.filter((c) => isCountedStop(c.body) && after(c.at, since)
+  const stops = thread(comments, cfg).factory.filter((c) => isCountedStop(c.body) && after(c.at, since)
     && stopLabel(c.body) === 'not clear enough').length;
   return { groups: [...groups], stops };
 }
@@ -206,7 +206,7 @@ export function paintStats(text, stream) {
 // One target's stats as text, under the repo as its heading, one blank line between sections.
 async function statsOf(cfg, gh, since, stream) {
   // One read of each list; the counts below filter them in memory.
-  const [prs, comments] = await Promise.all([gh.listAllPullRequests(cfg), gh.listAllIssueComments(cfg)]);
+  const [prs, comments] = await Promise.all([gh.listAllPullRequests(cfg, { author: true }), gh.listAllIssueComments(cfg)]);
   const merged = prs.filter((p) => p.merged === true);
   return paintStats([
     `${cfg.repo}${since ? ` since ${since}` : ''}`,

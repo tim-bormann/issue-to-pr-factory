@@ -10,6 +10,7 @@ import { FAKE_BWRAP_BIN } from './behavior/world.mjs';
 import { tempDir } from './fakes/tmp.mjs';
 import { pathWith } from './fakes/path.mjs';
 import { commitByIndex } from './fakes/index.mjs';
+import { chunk, png } from './fakes/png.mjs';
 
 const ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
 
@@ -103,6 +104,106 @@ describe('protected files and tests', () => {
     const r = await verifyBranch(ws, cfg, dir);
     assert.match(r.park, /files git shows as binary.*:\n- b\.txt\n/s);
     assert.ok(!r.park.includes(token));
+  });
+
+  const binaryPark = (...files) => new RegExp(`^The branch adds or changes files git shows as binary[^\n]*:\n${files.map((f) => `- ${f}\n`).join('')}Check them`);
+  const clean = { park: null, flags: [] };
+
+  test('a branch that adds and then changes a clean PNG does not park', async () => {
+    await commit(dir, { 'x.png': png('one'), 'screenshots/my é.png': png('one') });
+    assert.deepEqual(await verifyBranch(ws, cfg, dir), clean);
+    await commit(dir, { 'x.png': png('two'), 'screenshots/my é.png': png('two') });
+    assert.deepEqual(await verifyBranch(ws, cfg, dir), clean);
+  });
+
+  test('a PNG with a token as pixel values parks without showing the token', async () => {
+    const token = 'gh' + 'p_' + 'a'.repeat(36);
+    await commit(dir, { 'x.png': png(token) });
+    const r = await verifyBranch(ws, cfg, dir);
+    assert.match(r.park ?? '', binaryPark('x.png'));
+    assert.ok(!r.park.includes(token));
+  });
+
+  test('a PNG with a text chunk that a later commit replaces with a clean one parks', async () => {
+    await commit(dir, { 'x.png': png('one', { extra: [chunk('tEXt', 'a\0b')] }) });
+    await commit(dir, { 'x.png': png('one') });
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', binaryPark('x.png'));
+  });
+
+  test('a binary file one commit adds and the next removes parks', async () => {
+    await commit(dir, { 'bin.dat': '\0x\n' });
+    await git(dir, 'rm', '-q', 'bin.dat'); await git(dir, 'commit', '-q', '-m', 'Remove it');
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', binaryPark('bin.dat'));
+  });
+
+  test('a binary file a merge commit itself adds and the next commit removes parks', async () => {
+    const tip = await git(dir, 'rev-parse', 'HEAD');
+    await git(dir, 'checkout', '-q', '-b', 'side'); await commit(dir, { 'side.txt': 'x\n' });
+    await git(dir, 'checkout', '-q', 'factory/issue-7'); await commit(dir, { 'main.txt': 'x\n' });
+    assert.notEqual(await git(dir, 'rev-parse', 'HEAD'), tip);
+    await git(dir, 'merge', '-q', '--no-commit', 'side'); await commit(dir, { 'bin.dat': '\0x\n' }, 'Merge side');
+    await git(dir, 'rm', '-q', 'bin.dat'); await git(dir, 'commit', '-q', '-m', 'Remove it');
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', binaryPark('bin.dat'));
+  });
+
+  // A merge commit that itself adds the file, and a second merge commit that itself removes it.
+  const mergeAddsAndRemoves = async (file, content) => {
+    const changes = { one: () => write(dir, file, content), two: () => git(dir, 'rm', '-q', file) };
+    for (const [side, change] of Object.entries(changes)) {
+      await git(dir, 'checkout', '-q', '-b', side); await commit(dir, { [`${side}.txt`]: 'x\n' });
+      await git(dir, 'checkout', '-q', 'factory/issue-7'); await commit(dir, { [`${side}-main.txt`]: 'x\n' });
+      await git(dir, 'merge', '-q', '--no-commit', side); await change(); await commit(dir, {}, `Merge ${side}`);
+    }
+  };
+
+  test('a binary file one merge commit itself adds and a later merge commit removes parks', async () => {
+    await mergeAddsAndRemoves('bin.dat', '\0x\n');
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', binaryPark('bin.dat'));
+  });
+
+  test('a secret one merge commit itself adds and a later merge commit removes parks', async () => {
+    await mergeAddsAndRemoves('notes.txt', `one\n${'gh' + 'p_' + 'a'.repeat(36)}\n`);
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', /^The branch adds what looks like a secret[^\n]*:\n- notes\.txt line 2: looks like a GitHub token\n/);
+  });
+
+  test('a binary file that came with a merge of the base is not judged', async () => {
+    const seed = join(dir, '..', '..', '..', 'seed');
+    await commit(dir, { 'x.png': png('one') });
+    await commit(seed, { 'base.dat': '\0x\n' }); await git(seed, 'push', '-q', 'origin', 'master');
+    assert.equal(await ws.mergeBase(dir), 'clean');
+    assert.deepEqual(await verifyBranch(ws, cfg, dir), clean);
+  });
+
+  test('with a clean PNG and another binary file, only the other one is listed', async () => {
+    await commit(dir, { 'x.png': png(), 'bin.dat': '\0x\n' });
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', binaryPark('bin\\.dat'));
+  });
+
+  test('a binary file whose name git would quote parks', async () => {
+    await commit(dir, { 'bin é.dat': '\0x\n' });
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', binaryPark('bin é.dat'));
+  });
+
+  test('a binary file with a Unicode line separator in its name parks', async () => {
+    await commit(dir, { 'a\u2028b.dat': '\0x\n', 'a\u2029b.dat': '\0y\n' });
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', binaryPark('a\u2028b.dat', 'a\u2029b.dat'));
+  });
+
+  test('a binary file the patches show but the versions miss parks, also with a quoted name', async () => {
+    await commit(dir, { 'bin é.dat': '\0x\n' });
+    const blind = { ...ws, againstBase: async (d) => ({ ...await ws.againstBase(d), binaryPatches: async () => '' }) };
+    assert.match((await verifyBranch(blind, cfg, dir)).park ?? '', binaryPark('bin [^\n]*\\.dat'));
+  });
+
+  test('a text file named .png that .gitattributes hides from the diff parks', async () => {
+    await commit(dir, { '.gitattributes': '*.png -diff\n', 'x.png': 'text\n' });
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', binaryPark('x.png'));
+  });
+
+  test('the committed bytes are judged, not the file in the worktree', async () => {
+    await commit(dir, { 'x.png': png('one', { extra: [chunk('tEXt', 'a\0b')] }) });
+    write(dir, 'x.png', png('one'));
+    assert.match((await verifyBranch(ws, cfg, dir)).park ?? '', binaryPark('x.png'));
   });
 
   test('a new workflow whose name git would quote still parks', async () => {

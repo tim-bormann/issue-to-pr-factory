@@ -1,10 +1,10 @@
-// Private sources (ADR 0012): the list's checks, the mirrors, the token, and the way setup reaches them.
+// Private sources (ADR 0013): the list's checks, the mirrors, the token, and the way setup reaches them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { run } from '../lib/exec.mjs';
-import { privateSourcesRefusal, mirrorOf, sourceAccess, syncMirrors, checkToken, TOKEN_VAR, waysRefusal, wayOf, sourceLines } from '../lib/sources.mjs';
+import { privateSourcesRefusal, mirrorOf, sourceAccess, syncMirrors, checkToken, TOKEN_VAR, waysRefusal, unknownWays, wayOf, sourceLines } from '../lib/sources.mjs';
 import { runChecks, runSetup } from '../lib/checks.mjs';
 import { loadSettings } from '../lib/settings.mjs';
 import { config } from '../config.mjs';
@@ -168,7 +168,7 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
 });
 
 // Both tests check what bwrap hides from setup: /tmp, and the home folder with its git config and credential helpers.
-// On Windows setup runs unconfined, with what the factory's own account has (ADR 0013).
+// On Windows setup runs unconfined, with what the factory's own account has (ADR 0014).
 const bwrapWorks = !WINDOWS && (await run('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code === 0;
 const real = { skip: BWRAP_ONLY || (bwrapWorks ? false : 'bwrap probe failed on this machine') };
 
@@ -241,11 +241,19 @@ test("the page's way for a source goes over the files', and setup's access follo
   assert.deepEqual(sourceLines({}), []);
 });
 
-test("the page's ways must name listed sources and be usable there", () => {
+test("the page's ways must be usable for the target's sources; another target's URL is not this one's to judge", () => {
   const list = [{ url: URL_A, via: mirror }];
   assert.equal(waysRefusal({ privateSources: list }), null);
   assert.equal(waysRefusal({ privateSources: list, setupTokenFile: '~/t', privateSourceWays: { [URL_A]: 'token' } }), null);
-  assert.equal(waysRefusal({ privateSources: list, privateSourceWays: { [URL_B]: 'mirror' } }), `privateSourceWays: ${URL_B} is not in privateSources`);
+  assert.equal(waysRefusal({ privateSources: list, privateSourceWays: { [URL_B]: 'token' } }), null);
   assert.match(String(waysRefusal({ privateSources: list, privateSourceWays: { [URL_A]: 'token' } })), /^privateSourceWays: privateSources: .*needs setupTokenFile/);
   assert.equal(waysRefusal({}), null);
+});
+
+test("unknownWays names the page's ways for URLs no target lists, and nothing when each is some target's", () => {
+  const a = { privateSources: [{ url: URL_A, via: mirror }] }, b = { privateSources: [{ url: URL_B, via: mirror }] };
+  assert.equal(unknownWays({ [URL_A]: 'token', [URL_B]: 'mirror' }, [a, b]), null);
+  assert.equal(unknownWays(undefined, [a]), null);
+  assert.equal(unknownWays({ [URL_B]: 'mirror' }, [a, {}]), `privateSourceWays: ${URL_B} is in no target's privateSources`);
+  assert.equal(unknownWays({ x: 'mirror', y: 'token' }, [{ privateSources: /** @type {any} */ ('broken') }]), "privateSourceWays: x, y are in no target's privateSources");
 });

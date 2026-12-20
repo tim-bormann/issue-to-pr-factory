@@ -29,6 +29,13 @@ test('a pull request carries its head commit as GitHub has it: what was last pus
   assert.equal(unknown.headSha, null);
   assert.equal(issue.headSha, null);
 });
+test('toItems gives an issue the logins it is assigned to, none when it has no assignees', () => {
+  const node = (number, o = {}) => ({ number, title: 't', body: 'b', author: { login: 'dennis-brutski' }, ...o });
+  const [assigned, nobody] = toItems({ data: { repository: { issues: { nodes: [
+    node(1, { assignees: { nodes: [{ login: 'dennis-factory' }, null, { login: 'tim-factory' }] } }), node(2)] } } } });
+  assert.deepEqual(assigned.assignees, ['dennis-factory', 'tim-factory']);
+  assert.deepEqual(nobody.assignees, []);
+});
 test('bodyEditedAt carries lastEditedAt', () =>
   assert.equal(toItems(fixture).find((i) => i.number === 2).bodyEditedAt, '2026-11-02T12:00:00Z'));
 test('review-thread comments are folded into comments, with their file', () => {
@@ -154,6 +161,11 @@ describe('listOpenIssues', () => {
   test('null for a field without a value, or a repo without the fields', async () => {
     const issues = await listOpenIssues(cfg, page([issue(1, { issueFieldValues: { nodes: [{ name: 'Urgent', field: { name: 'Priority' } }] } }), issue(2)]));
     assert.deepEqual(issues.map((i) => [i.priority, i.effort]), [['Urgent', null], [null, null]]);
+  });
+
+  test('gives each issue the logins it is assigned to, none without assignees', async () => {
+    const issues = await listOpenIssues(cfg, page([issue(1, { assignees: { nodes: [{ login: 'a-factory' }, null, { login: 'b' }] } }), issue(2)]));
+    assert.deepEqual(issues.map((i) => i.assignees), [['a-factory', 'b'], []]);
   });
 });
 

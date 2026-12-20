@@ -1,7 +1,7 @@
 # issue-to-pr-factory
 [![CI](https://github.com/dennis-brutski/issue-to-pr-factory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dennis-brutski/issue-to-pr-factory/actions/workflows/ci.yml?query=branch%3Amain) [![Branch coverage](https://raw.githubusercontent.com/dennis-brutski/issue-to-pr-factory/badges/coverage.svg)](https://github.com/dennis-brutski/issue-to-pr-factory/actions/workflows/ci.yml?query=branch%3Amain)
 
-A software factory for a single maintainer (for now). It turns labelled GitHub issues into checked pull requests, with Claude Code agents confined in a sandbox.
+A software factory for maintainers: each person runs their own factory, with their own bot and Claude plan, on one repo or many. It turns labelled GitHub issues into checked pull requests, with Claude Code agents confined in a sandbox.
 
 You write issues, label them, start the factory and do something else. The factory runs the agents. You come back and review and merge pull requests and answer comments in one batch.
 
@@ -42,7 +42,7 @@ This is what a run looks like in the terminal. The log scrolls; under it, the **
 - **Trusted:** the base commit GitHub reports, your review, and the confinement.
 - **Assumed hostile:** issue text, agent output, and branch code until the checks pass.
 - Treat issue text as untrusted input: it goes into every prompt.
-- Only labels and comments by you count; anyone else's are ignored.
+- Only labels and comments by your `approvers` count, plus the factory's own bot's; anyone else's are ignored. By default `approvers` is just you; once you set it, put your own login on it.
 
 ## ⚠ Risks you accept
 - ⚠ Agents run Claude Code with your login (`~/.claude`) and spend your Claude plan.
@@ -64,11 +64,22 @@ You need:
 - **A git identity** (`git config --global user.name` and `user.email`). The factory takes the one git gives a commit in its own clone of the repository, so a rule in your git config that picks the identity by the remote (`includeIf "hasconfig:remote.*.url:https://github.com/<owner>/**"`) gives each repository its owner's. It does not start when git has none for the repository.
 
 Then:
-1. Create `local.mjs` next to `config.mjs` for your own settings. It is git-ignored and goes over `config.mjs`; the file for one repository (step 2) goes over both. Settings you change on the cockpit page are saved in a git-ignored `local.web.json`, which goes over all three. With `npm run start:local`, the local block's model and budget win over `local.web.json`, and the page cannot change them in that mode.
+1. Create `local.mjs` next to `config.mjs` for your own settings. It is git-ignored and goes over `config.mjs`; the file for one repository (step 2) goes over both, and that repository's part of `targets` in `local.mjs` over its file (see [Use](#use)). Settings you change on the cockpit page are saved in a git-ignored `local.web.json`, which goes over all of them. With `npm run start:local`, the local block's model and budget win over `local.web.json`, and the page cannot change them in that mode.
    ```js
    export default { owner: 'your-github-login', ownerName: 'Alex' };
    ```
-   `owner` is your GitHub login: only labels and comments by that account count, and `gh` must be logged in as it. The factory does not start without it. A repository's file (step 2) may set its own `owner`, for a repository you work on as another GitHub account: when `gh` holds a login for that account but another one is active, the factory uses that account's token for its own `gh` calls (agents never get it). In the rest of this README, "you" means the owner. `ownerName` is what the agents call you.
+   `owner` is your GitHub login, the one `gh` must be logged in as; whose labels and comments count is set by `approvers` (below). The factory does not start without it. Without a bot (below), when `gh` holds a login for the owner but another account is active, the factory uses the owner's token for its own `gh` calls (agents never get it). In the rest of this README, "you" means the owner. `ownerName` is what the agents call you.
+
+   Without more, the factory posts and pushes as you. To give it a GitHub account of its own (a **bot**), so its comments, labels, pull requests and pushes show under that account:
+   1. Sign up the bot's account on GitHub by hand, for example `alex-factory`, and turn on two-factor authentication for it. GitHub allows one machine account per person, besides your own.
+   2. Invite it as a collaborator on each target repo, then accept the invitation while signed in as the bot.
+   3. Log `gh` in as the bot in its own folder, so your own `gh` login stays as it is: `GH_CONFIG_DIR=~/.config/gh/factory gh auth login`. Use the browser flow, or a classic token with the `repo` scope (fine-grained tokens do not reach another person's repo).
+   4. Set `bot: 'alex-factory'` in `local.mjs`.
+   5. Say in the bot's GitHub profile who owns it, for example "Machine account, owned by alex".
+
+   At start the factory checks both logins: your `gh` must be the owner, the bot folder's `gh` the bot. The cockpit's buttons still act as you. `approvers` lists the logins whose labels, issue edits and comments count (default: just you; once you set it, put your own login on it, or yours stop counting); the bot's own labels always count for its own factory.
+
+   **Issues go to a factory by assigning them to its bot**, also when only one factory runs: the factory takes only the issues assigned to its bot (to you, without a bot) and logs "not assigned to …" for the others. So several people can each run a factory on the same repo, each with their own bot and Claude plan: each works, recovers after a restart, and shows in its inbox, counts and stats only its own issues and the pull requests its bot opened. Who assigned an issue does not matter: nothing runs without a label from your `approvers` (by default just you) or the factory's own bot. An issue assigned to two bots goes to the first factory that marks it `agent:in-progress`.
 2. Write `targets/<name>.mjs` for your repository, a **target** (fields in [Targets](docs/targets.md)). Targets are git-ignored, like `local.mjs`. A minimal one:
    ```js
    export default {
@@ -84,26 +95,43 @@ Then:
    Setup has network, checks have none, and `--ignore-scripts` stops install scripts from running unread code with network; add `setupHosts` to limit setup to the hosts it names.
 3. Give your repo an `AGENTS.md`: how to run its tests, where things go, its rules. Copy [`.github/ISSUE_TEMPLATE/agent-task.md`](.github/ISSUE_TEMPLATE/agent-task.md) into the target repo at the same path, so issues come with acceptance criteria.
 4. Run `npm run smoke` once, and `npm run smoke:checks -- <name>` for each target. Each runs one real agent session (uses your Claude plan).
-5. `npm start -- <name>`.
-6. Day to day: write an issue as clearly as for a colleague, add `agent:implement` (or `agent:explore` when unsure), and do something else. It ends in a pull request (`agent:done`) or a stop (`agent:needs-human`, with a comment saying why). Once the pull request is open, `agent:implement` comes off the issue, so only the status stays; a stop without a pull request keeps it.
+5. `npm start`. It serves every target in `targets/` that is not paused.
+6. Day to day: write an issue as clearly as for a colleague, assign it to the factory's bot (to you, without a bot), add `agent:implement` (or `agent:explore` when unsure), and do something else. It ends in a pull request (`agent:done`) or a stop (`agent:needs-human`, with a comment saying why). Once the pull request is open, `agent:implement` comes off the issue, so only the status stays; a stop without a pull request keeps it.
 
 ## Use
 ```sh
-npm start                          # the only target, when there is just one
-npm start -- my-app                # one factory per target; several can run side by side
-npm run start:local my-app         # agents on a local model instead of Claude (`local` in local.mjs, see Targets)
+npm start                          # every target in targets/ that is not paused
+npm start -- my-app my-site        # only these, paused or not
+npm run start:local                # the same on a local model instead of Claude (`local` in local.mjs, see Targets); names work too
 ```
 
-- With several targets, name one (or it says `choose a target: <names>`); a second start of a target says `already running (pid <n>)` unless the process holding `runs/<target>/factory.lock` died.
+One factory serves all your targets: one terminal, one cockpit page, one `maxParallel` and one usage-limit wait over all of them. Free slots go to the targets in turns, after priority.
+
+Settings for one target that you keep out of its file, such as held-out checks, go in the `targets` part of `local.mjs`, by target name:
+```js
+export default {
+  owner: 'your-github-login', maxParallel: 3,   // the factory's, for every target
+  targets: {
+    'my-app': { autoMerge: true, heldOutDir: '~/held-out/my-app', heldOutChecks: [['node', ['--test', '{heldOut}/']]] },
+    'my-site': { paused: true },                // left out of a bare npm start
+  },
+};
+```
+
+- **`paused: true`** leaves a target out of a bare `npm start`; naming it serves it anyway. The start line names the targets served and the paused ones.
+- **Factory-wide settings** (`owner`, `ownerName`, `bot`, `pollSec`, `maxParallel`, `maxParallelChecks`, `webPort`, `webHost`, `local`) belong at the top of `local.mjs`. In a target file or a target's part they are a warning when one target is served; with several, the factory does not start and names the file and the key.
+- **Coming from one factory per target:** a `local.mjs` that looks at `process.argv` to tell the targets apart no longer works, as a bare `npm start` names none. Move each `process.argv` block into that target's part of `targets`, or its settings, held-out checks among them, do not apply. The factory warns at start while `local.mjs` still reads `process.argv`.
+- A target that cannot start (its clone fails, say) is left out with a warning that says why; the others start. When none can, the factory exits.
+- A start that includes a target another factory already serves says `already running (pid <n>)` and stops, unless the process holding `runs/<target>/factory.lock` died.
 - **Ctrl-C** stops picking up work and lets running agents finish.
 - **Ctrl-C again** kills them at once. Their commits are kept and resume on the next start; an implement, rework or merge run keeps their uncommitted changes as a commit, an explore run stops on them.
-- The [cockpit page](#cockpit-page) has Stop buttons too: one per run on Live stops that run, as `k` does, and one for the whole factory works like Ctrl-C (press once, then again).
-- If the factory itself hits an error it cannot go on from, it first parks every running issue (`agent:needs-human` and a comment with the error), then stops their sessions and exits.
+- The [cockpit page](#cockpit-page) has Stop buttons too: one per run on Live stops that run, as `k` does in the terminal (with several targets, `k` asks for `target #issue`; `#issue` alone works when only one target runs that number), and one for the whole factory works like Ctrl-C (press once, then again).
+- If one target hits an error it cannot go on from, only that target halts: its running issues are parked (`agent:needs-human` and a comment with the error), then their sessions are stopped, and it starts nothing more until you start the factory again. The terminal and the cockpit's warnings say which target halted and why; the others go on. An error of the factory itself, or of the last target still going, does this to every target, and the factory exits.
 
 ## Cockpit page
 A web page to watch runs live and see what is queued, act on what waits in the inbox, look at history and stats, and see and change settings. It starts with the factory, on port 4711.
 
-![The cockpit page's Live screen: the header with the repo, the running count and plan usage; the rail on the left with the running issues; two running issues side by side, each with its steps, the current step, cost and activity; and under them an issue that waits for you](docs/img/cockpit-live.png)
+![The cockpit page's Live screen with several repos: the header with the repo picker, the running count, a halted target and a warning; the rail on the left with the running, queued and finished issues, each with its repo tag; two running issues of two repos side by side, each with its steps, the current step, cost and activity; and under them three issues that wait for you](docs/img/cockpit-live.png)
 
 *The cockpit's Live screen. Every screen, with a picture: [The cockpit page](docs/cockpit.md).*
 
@@ -116,17 +144,17 @@ A web page to watch runs live and see what is queued, act on what waits in the i
    ```js
    export default { owner: 'your-github-login', ownerName: 'Alex', webPort: 7777 };
    ```
-   With one factory per target, the second one finds the port taken: it warns and takes a free port instead.
-3. Start the factory. After `factory started` it prints `cockpit: http://127.0.0.1:<port>/?t=<token>`. Open that link. The token is new at every start, so open the new link after a restart.
+   When something else has the port, such as another person's factory on this machine, the factory warns and takes a free port instead.
+3. Start the factory. Before it starts the targets it prints `cockpit: http://127.0.0.1:<port>/?t=<token>`. Open that link. The token is new at every start, so open the new link after a restart.
 
-**As a bookmark:** set `webToken: 'file'` in `local.mjs`. The token is then kept in `~/.config/issue-to-pr-factory/cockpit/`, and the login lasts across factory and browser restarts, so you can bookmark `http://127.0.0.1:<port>/`. `npm run cockpit-link -- <target>` prints the link; `--new` makes a new one and logs every browser out.
+**As a bookmark:** set `webToken: 'file'` in `local.mjs`. The token is then kept in `~/.config/issue-to-pr-factory/cockpit/`, and the login lasts across factory and browser restarts, so you can bookmark `http://127.0.0.1:<port>/`. `npm run cockpit-link` prints the link; `npm run cockpit-link -- --new` makes a new one and logs every browser out.
 
-**On a phone:** set `webHost` to `'lan'` or to a private IPv4 address of this machine. The page then also goes over HTTPS in your home network. The terminal prints that link, the certificate's fingerprint and the firewall rule it needs. The certificate is self-signed, so the browser warns once: compare the fingerprint then. The browser on this computer warns about the certificate on the home link too; there, use the "this computer" link. Give each target with `webHost` its own `webPort`, in its file under `targets/` or in `local.mjs`. Otherwise a second factory takes a free port, and the home link changes on every start. Let that port in through the firewall, from the home network only, for example `sudo ufw allow from 192.168.178.0/24 to any port 4712 proto tcp`. Without that rule the phone only times out. For the firewall and the router, see `webHost` in [Settings you change](docs/settings.md). Why it works this way: [ADR 0011](docs/adr/0011-a-local-page-shows-and-steers-the-factory.md).
+**On a phone:** set `webHost` to `'lan'` or to a private IPv4 address of this machine. The page then also goes over HTTPS in your home network. The terminal prints that link, the certificate's fingerprint and the firewall rule it needs. The certificate is self-signed, so the browser warns once: compare the fingerprint then. The browser on this computer warns about the certificate on the home link too; there, use the "this computer" link. Set `webPort` and `webHost` in `local.mjs`. If the port is taken, the factory uses a free one, and the home link changes on every start. Let the port in through the firewall, from the home network only, for example `sudo ufw allow from 192.168.178.0/24 to any port 4711 proto tcp`. Without that rule the phone only times out. For the firewall and the router, see `webHost` in [Settings you change](docs/settings.md). Why it works this way: [ADR 0011](docs/adr/0011-a-local-page-shows-and-steers-the-factory.md).
 
 Only some settings can be changed on the page. For where they are saved, see step 1 of [Getting started](#getting-started).
 
 ## Labels
-You set one of these. Only labels **you** applied count.
+You set one of these. Only labels your `approvers` applied count (by default just you; once you set `approvers`, put your own login on it), plus the factory's own bot's.
 
 | Label | On | What happens |
 |---|---|---|

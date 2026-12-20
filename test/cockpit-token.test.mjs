@@ -70,31 +70,33 @@ test('a token file that holds no token stops with a sentence naming it; a missin
   assert.throws(() => readToken(dir), /EISDIR/, 'any other read error is not taken for a missing file');
 });
 
-/** A factory folder whose target `web` has the given fields, and the cockpit folder beside it. */
-function factoryRoot(fields) {
+/** A factory folder whose local.mjs has the given fields, with the targets `api` and `web`, and the cockpit folder beside it. */
+function factoryRoot(fields, { targets = ['api', 'web'] } = {}) {
   const r = tempDir('cockpit-link-');
   mkdirSync(join(r, 'targets'));
-  writeFileSync(join(r, 'local.mjs'), "export default { owner: 'alex' };\n");
-  writeFileSync(join(r, 'targets', 'web.mjs'), `export default ${JSON.stringify({ repo: 'me/web', baseBranch: 'main', ...fields })};\n`);
+  writeFileSync(join(r, 'local.mjs'), `export default ${JSON.stringify({ owner: 'alex', ...fields })};\n`);
+  for (const t of targets) writeFileSync(join(r, 'targets', `${t}.mjs`), `export default ${JSON.stringify({ repo: `me/${t}`, baseBranch: 'main' })};\n`);
   return { r, dir: join(r, 'cockpit') };
 }
 
 test('cockpit-link prints the lasting link, makes the token when missing, and --new rotates it', async () => {
   const { r, dir } = factoryRoot({ webPort: 4799, webToken: 'file' });
-  const link = await cockpitLink(['web'], { factoryRoot: r, dir });
+  const link = await cockpitLink([], { factoryRoot: r, dir });
   assert.match(link, /^http:\/\/127\.0\.0\.1:4799\/\?t=[0-9a-f]{64}$/);
-  assert.equal(await cockpitLink(['web'], { factoryRoot: r, dir }), link, 'the same link until rotated');
-  const rotated = await cockpitLink(['web', '--new'], { factoryRoot: r, dir });
+  assert.equal(await cockpitLink([], { factoryRoot: r, dir }), link, 'the same link until rotated');
+  const rotated = await cockpitLink(['--new'], { factoryRoot: r, dir });
   assert.notEqual(rotated, link);
   assert.equal(new URL(rotated).searchParams.get('t'), readToken(tokenFile(dir, 4799)));
   assert.deepEqual(readdirSync(dir), ['token-4799']);
 });
 
-test('cockpit-link refuses a target with its token in memory, and wrong arguments', async () => {
+test('cockpit-link refuses a factory with its token in memory, no targets, and wrong arguments', async () => {
   const { r, dir } = factoryRoot({});
-  await assert.rejects(cockpitLink(['web'], { factoryRoot: r, dir }), /web keeps its cockpit token in memory: its link is the one the factory printed at start/);
-  await assert.rejects(cockpitLink([], { factoryRoot: r, dir }), /name one target: npm run cockpit-link -- <target> \[--new\]/);
-  await assert.rejects(cockpitLink(['web', 'other'], { factoryRoot: r, dir }), /name one target/);
-  await assert.rejects(cockpitLink(['web', '--old'], { factoryRoot: r, dir }), /unknown option --old: the only one is --new/);
+  await assert.rejects(cockpitLink([], { factoryRoot: r, dir }), /the factory keeps its cockpit token in memory: its link is the one it printed at start/);
+  await assert.rejects(cockpitLink(['web'], { factoryRoot: r, dir }), /unknown argument web: the only one is --new/);
+  await assert.rejects(cockpitLink(['--old'], { factoryRoot: r, dir }), /unknown argument --old: the only one is --new/);
+  const none = factoryRoot({ webPort: 4799, webToken: 'file' }, { targets: [] });
+  await assert.rejects(cockpitLink([], { factoryRoot: none.r, dir: none.dir }), /no targets in targets\//);
   assert.equal(existsSync(dir), false);
+  assert.equal(existsSync(none.dir), false);
 });

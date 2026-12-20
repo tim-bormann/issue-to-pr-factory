@@ -21,7 +21,7 @@ export type Cached<T> = {
  * One read the page keeps between visits (in memory only: a full page reload starts empty). Kept data shows at once,
  * and a read in the background checks it each time a component starts using it, and each time the key changes.
  * Call it in a component's setup.
- * @param key the route and its params, like `/api/history/409` (see pathOf); it may change. Null reads nothing and shows no data.
+ * @param key the route and its params, like `/api/history/score-pad/409` (see pathOf); it may change. Null reads nothing and shows no data.
  * @param read how to read it
  * @param options `every`: read again that often, in milliseconds, without fresh, while the key is not null
  * @returns the data, when it came, whether a read is under way, the last error, and reload

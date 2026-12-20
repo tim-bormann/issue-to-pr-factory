@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { usageOf, addUp, usageLine } from '../lib/usage.mjs';
-import { planLine } from '../lib/usage.mjs';
+import { planLine, refusalsOf } from '../lib/usage.mjs';
 
 const real = JSON.stringify({
   type: 'result', num_turns: 4, duration_ms: 26104, total_cost_usd: 0.1752,
@@ -119,4 +119,57 @@ test('usageOf reads the result line at the end of a stream log', () => {
 test('usageOf is null for a stream without a result line (killed, timed out)', () => {
   const events = [{ type: 'system', subtype: 'init' }, { type: 'assistant', message: { content: [] } }].map((e) => JSON.stringify(e));
   assert.equal(usageOf(`${events.join('\n')}\n--- stderr ---\n`), null);
+});
+
+// A small log as claude streams it: each call `{ id, name, input }` refused by a permission_denied event and an error tool_result.
+const WHY = (tool) => `Permission to use ${tool} has been denied because Claude Code is running in don't ask mode.`;
+const line = (e) => JSON.stringify(e);
+const use = ({ id, name, input }) => line({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+const toolResult = (id, content, is_error = true) => line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error }] } });
+const refusedEvent = ({ id, name }) => line({ type: 'system', subtype: 'permission_denied', tool_name: name, tool_use_id: id, message: WHY(name) });
+const ended = (calls) => line({ type: 'result', permission_denials: calls.map(({ id, name, input }) => ({ tool_name: name, tool_use_id: id, tool_input: input })) });
+const read = (id, offset) => ({ id, name: 'Read', input: { file_path: '/tmp/x/web.diff', offset } });
+
+test('refusalsOf gives each refused call with its tool, its path and the first sentence of the reason', () => {
+  const calls = [read('a', 0), read('b', 700)];
+  const log = [...calls.flatMap((c) => [use(c), toolResult(c.id, `${WHY('Read')} IMPORTANT: You *may* try another tool.\nMore.`)]),
+    use({ id: 'ok', name: 'Bash', input: { command: 'ls' } }), toolResult('ok', 'Exit code 1'), ended(calls)].join('\n');
+  const one = { tool: 'Read', input: '/tmp/x/web.diff', reason: WHY('Read') };
+  assert.deepEqual(refusalsOf(`${log}\n--- stderr ---\n\n`), [one, one]);
+});
+
+test('refusalsOf reads the refusals of a session with no result from its stream', () => {
+  const write = { id: 'w', name: 'Write', input: { file_path: '/tmp/x/edit.py', content: 'a\nb' } };
+  const told = [use(write), refusedEvent(write), toolResult('w', [{ type: 'text', text: WHY('Write') }])];
+  const want = [{ tool: 'Write', input: '/tmp/x/edit.py', reason: WHY('Write') }];
+  assert.deepEqual(refusalsOf(told.join('\n')), want);
+  assert.deepEqual(refusalsOf([told[0], told[2]].join('\n')), want); // no event, only the tool's result
+  assert.deepEqual(refusalsOf([told[0], told[1], '{"type": "user", "mess'].join('\n')), want); // killed before the tool's result
+});
+
+test('refusalsOf does not take a failed tool or a text about a refusal for one', () => {
+  const bash = { id: 'b', name: 'Bash', input: { command: 'cat log' } };
+  assert.deepEqual(refusalsOf([use(bash), toolResult('b', `Exit code 1\n${WHY('Read')}`)].join('\n')), []);
+  assert.deepEqual(refusalsOf([use(bash), toolResult('b', WHY('Read'), false)].join('\n')), []);
+  assert.deepEqual(refusalsOf([use(bash), toolResult('b', WHY('Bash')), ended([])].join('\n')), []); // the result says none
+  assert.deepEqual(refusalsOf('killed'), []);
+  assert.deepEqual(refusalsOf(''), []);
+});
+
+test('refusalsOf keeps a refusal the log says little about, so the list is as long as the count', () => {
+  const text = line({ type: 'result', permission_denials: [{ tool_name: 'Bash' }, null, { tool_name: 'Read', tool_use_id: 'r', tool_input: { file_path: 'a.md' } }] });
+  assert.deepEqual(refusalsOf(text), [{ tool: 'Bash', input: '', reason: null }, { tool: 'unknown tool', input: '', reason: null }, { tool: 'Read', input: 'a.md', reason: null }]);
+  assert.equal(usageOf(text).denials, 3);
+});
+
+test('refusalsOf shortens the input to one line: a command, a pattern with its path, or the input itself', () => {
+  const inputOf = (name, input) => refusalsOf(ended([{ id: 'i', name, input }]))[0].input;
+  assert.equal(inputOf('Bash', { command: "python3 - <<'EOF'\n  a = 1\nEOF", description: 'Run it' }), "python3 - <<'EOF' a = 1 EOF");
+  assert.equal(inputOf('Grep', { pattern: 'x+', path: '/etc' }), 'x+ in /etc');
+  assert.equal(inputOf('Glob', { pattern: '**/*.ts' }), '**/*.ts');
+  assert.equal(inputOf('NotebookEdit', { notebook_path: 'a.ipynb', new_source: 'x' }), 'a.ipynb');
+  assert.equal(inputOf('WebFetch', { url: 'https://a.example', prompt: 'p' }), 'https://a.example');
+  assert.equal(inputOf('Other', { n: 1 }), '{"n":1}');
+  const long = inputOf('Bash', { command: 'x'.repeat(500) });
+  assert.equal(long, `${'x'.repeat(199)}…`);
 });

@@ -5,7 +5,7 @@ import { DIFF, SHA, scrollDiff } from './fixtures';
 import SetupDiff from './SetupDiff.vue';
 
 vi.mock('../../api', () => ({ call: vi.fn() }));
-const read = vi.mocked(call as (route: 'GET /api/items/:n/setup-diff', params: object) => Promise<Answer<'GET /api/items/:n/setup-diff'>>);
+const read = vi.mocked(call as (route: 'GET /api/items/:target/:n/setup-diff', params: object) => Promise<Answer<'GET /api/items/:target/:n/setup-diff'>>);
 
 beforeEach(() => {
   read.mockReset();
@@ -13,14 +13,14 @@ beforeEach(() => {
 });
 
 async function mountDiff() {
-  const diff = mount(SetupDiff, { props: { issue: 407 } });
+  const diff = mount(SetupDiff, { props: { target: 'score-pad', issue: 407 } });
   await flushPromises();
   return diff;
 }
 
 test('the diff of the item shows each file with its counts, the first one open', async () => {
   const diff = await mountDiff();
-  expect(read).toHaveBeenCalledWith('GET /api/items/:n/setup-diff', { n: 407 });
+  expect(read).toHaveBeenCalledWith('GET /api/items/:target/:n/setup-diff', { target: 'score-pad', n: 407 });
   const heads = diff.findAll('.df-h');
   expect(heads.map((h) => h.text())).toEqual(['package.json+2−1', '.npmrc+1−0']);
   expect(heads.map((h) => h.attributes('aria-expanded'))).toEqual(['true', 'false']);

@@ -64,3 +64,17 @@ test('a :key part does not change the digit parts of other routes', () => {
   assert.equal(match('POST', '/api/runs/abc/stop', keyed), null);
   assert.deepEqual(match('POST', '/api/runs/12/stop', keyed), { handler: stop, params: { issue: 12 } });
 });
+
+const retry = () => ({ status: 200, body: {} });
+const named = { 'POST /api/items/:target/:n/retry': retry };
+
+test('a :target part matches one segment of a target name, and stays text', () => {
+  assert.deepEqual(match('POST', '/api/items/job-search/12/retry', named), { handler: retry, params: { target: 'job-search', n: 12 } });
+  assert.deepEqual(match('POST', '/api/items/web2.v_1/12/retry', named), { handler: retry, params: { target: 'web2.v_1', n: 12 } });
+});
+
+test('a :target part refuses an empty segment, dots first, other signs and an encoded slash', () => {
+  for (const path of ['/api/items//12/retry', '/api/items/../12/retry', '/api/items/.web/12/retry', '/api/items/a%2Fb/12/retry', '/api/items/a b/12/retry']) {
+    assert.equal(match('POST', path, named), null, path);
+  }
+});

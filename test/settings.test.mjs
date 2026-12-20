@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../config.mjs';
-import { loadSettings, readSettings, checkSettings, sourcesOf, EDITABLE, DEFAULTS, cloneUrl, parseFactoryArgs, targetNames, repoOfRemote, forEachTarget } from '../lib/settings.mjs';
+import { loadSettings, readSettings, checkSettings, sourcesOf, EDITABLE, DEFAULTS, cloneUrl, parseFactoryArgs, readTargets, readOthers, targetNames, repoOfRemote, forEachTarget } from '../lib/settings.mjs';
 import { tempDir } from './fakes/tmp.mjs';
 
 const tmp = () => tempDir('factory-settings-');
@@ -80,7 +80,7 @@ test('no argument runs the only target', async () => {
 });
 test('no argument with two targets lists them', async () => {
   const r = root({ one: target(), two: target() });
-  await assert.rejects(loadSettings(undefined, { factoryRoot: r }), /choose a target: one, two/);
+  await assert.rejects(loadSettings(undefined, { factoryRoot: r }), { message: 'more than one target, name one: one, two' });
 });
 test('no targets at all', async () => {
   await assert.rejects(loadSettings(undefined, { factoryRoot: root() }), /no targets/);
@@ -101,6 +101,15 @@ test('a target file given by path loads, named after the file', async () => {
   assert.equal(cfg.target, 'demo');
   assert.equal(cfg.pollSec, 1);
   assert.equal(cfg.runDir, '/tmp/x');
+});
+test('a target whose file name has a space or a colon loads, as before', async () => {
+  // Windows allows no colon in a file name: there `my:app.mjs` would be a stream of the file `my`.
+  for (const name of process.platform === 'win32' ? ['my app'] : ['my app', 'my:app']) {
+    assert.equal((await loadSettings(undefined, { factoryRoot: root({ [name]: target() }) })).target, name);
+    const file = join(tmp(), `${name}.mjs`);
+    writeFileSync(file, target());
+    assert.equal((await loadSettings(file, { factoryRoot: root() })).target, name);
+  }
 });
 test('a target without baseBranch is refused', async () => {
   const r = root({ one: "export default { repo: 'a/b' };\n" });
@@ -140,6 +149,126 @@ test('without an owner in local.mjs or the target the factory does not start', a
   await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target() }, null) }), /owner is not set.*local\.mjs/);
   const cfg = await loadSettings('one', { factoryRoot: root({ one: target({ owner: 'sam' }) }, null) });
   assert.deepEqual([cfg.owner, cfg.ownerName], ['sam', config.ownerName]);
+});
+test('without bot and approvers the owner is both, and gh needs no folder of its own', async () => {
+  const cfg = await loadSettings('one', { factoryRoot: root({ one: target() }) });
+  assert.deepEqual([cfg.bot, cfg.approvers, cfg.botGhDir], ['alex', ['alex'], null]);
+});
+test("a bot set in local.mjs posts through gh's factory folder; approvers are kept as given", async () => {
+  const local = "export default { owner: 'alex', bot: 'alex-factory', approvers: ['alex', 'tim'] };\n";
+  const cfg = await loadSettings('one', { factoryRoot: root({ one: target() }, local) });
+  assert.deepEqual([cfg.bot, cfg.approvers], ['alex-factory', ['alex', 'tim']]);
+  assert.ok(String(cfg.botGhDir).endsWith(join('.config', 'gh', 'factory')), String(cfg.botGhDir));
+});
+test("a bot with an SSH remoteUrl stops the factory: git would push with the person's SSH key, not as the bot", async () => {
+  for (const remoteUrl of ['git@github.com:a/b.git', 'ssh://git@github.com/a/b.git', 'http://github.com/a/b.git']) {
+    const local = `export default { owner: 'alex', bot: 'alex-factory', remoteUrl: ${JSON.stringify(remoteUrl)} };\n`;
+    await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target() }, local) }), /remoteUrl must be an https URL when bot is set.*credential helper/);
+  }
+});
+test('a bot with an https or a local remoteUrl starts; without a bot an SSH remoteUrl is fine', async () => {
+  const withBot = (remoteUrl) => `export default { owner: 'alex', bot: 'alex-factory', remoteUrl: ${JSON.stringify(remoteUrl)} };\n`;
+  for (const remoteUrl of ['https://github.com/a/b.git', '/tmp/origin.git', 'file:///tmp/origin.git']) {
+    assert.equal((await loadSettings('one', { factoryRoot: root({ one: target() }, withBot(remoteUrl)) })).remoteUrl, remoteUrl);
+  }
+  const local = "export default { owner: 'alex', remoteUrl: 'git@github.com:a/b.git' };\n";
+  assert.equal((await loadSettings('one', { factoryRoot: root({ one: target() }, local) })).remoteUrl, 'git@github.com:a/b.git');
+});
+test('bot and approvers of the wrong type stop the factory and say what to set', async () => {
+  await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target() }, "export default { owner: 'alex', bot: 7 };\n") }), /bot must be null or a GitHub login/);
+  await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target() }, "export default { owner: 'alex', approvers: 'tim' };\n") }), /approvers must be null or a list of GitHub logins/);
+  await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target() }, "export default { owner: 'alex', approvers: [] };\n") }), /approvers must be null or a list of GitHub logins/);
+});
+
+describe("the targets part of local.mjs: each target's own settings", () => {
+  const withParts = (parts, rest = '') => `export default { owner: 'alex',${rest} targets: ${JSON.stringify(parts)} };\n`;
+  test("the target's part goes over the target file and under local.web.json", async () => {
+    const r = root({ one: target({ autoMerge: false, maxBudgetUsd: 3, model: 'haiku' }) }, withParts({ one: { autoMerge: true, maxBudgetUsd: 5, model: 'sonnet' } }));
+    writeFileSync(join(r, 'local.web.json'), JSON.stringify({ model: 'opus' }));
+    const { cfg, file, layers } = await readSettings('one', { factoryRoot: r });
+    assert.deepEqual([cfg.autoMerge, cfg.maxBudgetUsd, cfg.model, file.model], [true, 5, 'opus', 'sonnet']);
+    assert.deepEqual(layers.localTarget, { autoMerge: true, maxBudgetUsd: 5, model: 'sonnet' });
+  });
+  test("another target's part does not apply", async () => {
+    const r = root({ one: target({ autoMerge: false }), two: target() }, withParts({ two: { autoMerge: true } }));
+    assert.equal((await loadSettings('one', { factoryRoot: r })).autoMerge, false);
+  });
+  test('targets itself is not in cfg nor in the local layer', async () => {
+    const r = root({ one: target() }, withParts({ one: { autoMerge: true } }));
+    const { cfg, file, layers } = await readSettings('one', { factoryRoot: r });
+    assert.equal(Object.hasOwn(cfg, 'targets'), false);
+    assert.equal(Object.hasOwn(file, 'targets'), false);
+    assert.equal(Object.hasOwn(layers.local, 'targets'), false);
+  });
+  test('targets in a target file, a target\'s part or the local block does not stop the factory and is not in cfg', async () => {
+    const inFile = root({ one: target({ targets: { one: { autoMerge: true } } }) });
+    assert.equal(Object.hasOwn(await loadSettings('one', { factoryRoot: inFile }), 'targets'), false);
+    const inPart = root({ one: target() }, withParts({ one: { targets: { z: 1 } } }));
+    assert.equal(Object.hasOwn(await loadSettings('one', { factoryRoot: inPart }), 'targets'), false);
+    const inLocalBlock = root({ one: target() }, "export default { owner: 'alex', local: { baseUrl: 'http://h', model: 'qwen', targets: {} } };\n");
+    assert.equal(Object.hasOwn(await loadSettings('one', { factoryRoot: inLocalBlock, local: true }), 'targets'), false);
+  });
+  test('targets null is read as no parts', async () => {
+    const r = root({ one: target() }, withParts(null));
+    assert.equal((await loadSettings('one', { factoryRoot: r })).target, 'one');
+  });
+  test('targets that is not an object stops the factory, naming the file and the key', async () => {
+    for (const parts of ['one', ['one'], 5]) {
+      const r = root({ one: target() }, withParts(parts));
+      await assert.rejects(loadSettings('one', { factoryRoot: r }), /^Error: local\.mjs: targets must be an object$/, JSON.stringify(parts));
+    }
+  });
+  test("a target's part that is not an object stops the factory, naming the target", async () => {
+    for (const part of ['abc', true, 5, ['x']]) {
+      const r = root({ one: target(), two: target() }, withParts({ two: part }));
+      await assert.rejects(loadSettings('one', { factoryRoot: r }), /^Error: local\.mjs: targets\.two must be an object$/, JSON.stringify(part));
+    }
+    for (const part of [null]) {
+      const r = root({ one: target() }, withParts({ one: part }));
+      assert.equal((await loadSettings('one', { factoryRoot: r })).target, 'one');
+    }
+  });
+  test('paused is read from the part and kept on cfg', async () => {
+    const r = root({ one: target(), two: target() }, withParts({ one: { paused: true } }));
+    assert.equal((await loadSettings('one', { factoryRoot: r })).paused, true);
+    assert.equal((await loadSettings('two', { factoryRoot: r })).paused, undefined);
+  });
+  test('a name with no file in targets/ stops the factory', async () => {
+    const r = root({ one: target() }, withParts({ one: {}, typo: { heldOutDir: '/x' } }));
+    await assert.rejects(loadSettings('one', { factoryRoot: r }), /^Error: local\.mjs: targets\.typo has no targets\/typo\.mjs$/);
+  });
+  test('a sessionIdleMin too low in the part is refused naming local.mjs', async () => {
+    const r = root({ one: target() }, withParts({ one: { sessionIdleMin: 10 } }));
+    await assert.rejects(loadSettings('one', { factoryRoot: r }), /Raise sessionIdleMin in local\.mjs$/);
+  });
+  test('no warnings for settings in their own places', async () => {
+    const r = root({ one: target({ autoMerge: true }) }, withParts({ one: { model: 'haiku' } }, " pollSec: 60, webPort: null,"));
+    const { warnings, factoryWarnings } = await readSettings('one', { factoryRoot: r });
+    assert.deepEqual([warnings, factoryWarnings], [[], []]);
+  });
+  const FACTORY_WIDE = { owner: 'sam', ownerName: 'Sam', bot: 'sam-bot', pollSec: 30, maxParallel: 4, maxParallelChecks: 2, webPort: 4800, webHost: '192.168.1.5', local: { baseUrl: 'http://x', model: 'm' } };
+  test('each factory-wide key in a target file warns, naming the file and the key, and still applies', async () => {
+    for (const [key, value] of Object.entries(FACTORY_WIDE)) {
+      const r = root({ one: target({ [key]: value }) });
+      const { cfg, warnings } = await readSettings('one', { factoryRoot: r });
+      assert.deepEqual(warnings, [`targets/one.mjs sets ${key}, which is the factory's for every target: set it in local.mjs`], key);
+      assert.deepEqual(cfg[key], value, key);
+    }
+  });
+  test("each factory-wide key in a target's part of local.mjs warns, naming the part and the key, and still applies", async () => {
+    for (const [key, value] of Object.entries(FACTORY_WIDE)) {
+      const r = root({ one: target() }, withParts({ one: { [key]: value } }));
+      const { cfg, warnings } = await readSettings('one', { factoryRoot: r });
+      assert.deepEqual(warnings, [`local.mjs targets.one sets ${key}, which is the factory's for every target: set it in local.mjs, outside targets`], key);
+      assert.deepEqual(cfg[key], value, key);
+    }
+  });
+  test('a local.mjs that reads process.argv warns to move per-target settings into targets', async () => {
+    const r = root({ one: target() }, "export default { owner: 'alex', ...(process.argv.includes('one') ? { autoMerge: true } : {}) };\n");
+    const { warnings, factoryWarnings } = await readSettings('one', { factoryRoot: r });
+    assert.deepEqual(warnings, []); // not about one target
+    assert.deepEqual(factoryWarnings, ["local.mjs reads process.argv: move each target's settings into its part of targets in local.mjs (targets: { '<target>': { … } }), as one factory will serve every target"]);
+  });
 });
 
 describe('local.web.json: the settings changed on the cockpit page', () => {
@@ -259,6 +388,10 @@ describe('sourcesOf', () => {
   test('a key a layer sets to undefined still counts as set there', () => {
     assert.deepEqual(sourcesOf({ default: {}, config: { a: 1 }, local: {}, target: { a: undefined }, page: {} }), { a: 'target' });
   });
+  test("the target's part of local.mjs goes over the target file and under the page", () => {
+    const layers = { default: {}, config: {}, local: { a: 1 }, target: { a: 2, b: 2, c: 2 }, localTarget: { b: 3, c: 3 }, page: { c: 4 } };
+    assert.deepEqual(sourcesOf(layers), { a: 'target', b: 'localTarget', c: 'page' });
+  });
 });
 
 describe('checkSettings', () => {
@@ -287,13 +420,14 @@ test('skillsDir is set only when <factory>/skills exists', async () => {
 });
 
 test('parseFactoryArgs: target and --local in either order', () => {
-  assert.deepEqual(parseFactoryArgs(['demo', '--local']), { target: 'demo', local: true });
-  assert.deepEqual(parseFactoryArgs(['--local', 'demo']), { target: 'demo', local: true });
-  assert.deepEqual(parseFactoryArgs(['--local']), { target: undefined, local: true });
-  assert.deepEqual(parseFactoryArgs([]), { target: undefined, local: false });
+  assert.deepEqual(parseFactoryArgs(['demo', '--local']), { targets: ['demo'], local: true });
+  assert.deepEqual(parseFactoryArgs(['--local', 'demo']), { targets: ['demo'], local: true });
+  assert.deepEqual(parseFactoryArgs(['--local']), { targets: [], local: true });
+  assert.deepEqual(parseFactoryArgs([]), { targets: [], local: false });
 });
-test('parseFactoryArgs refuses two targets', () => {
-  assert.throws(() => parseFactoryArgs(['one', 'two']), { message: 'one target at a time' });
+test('parseFactoryArgs takes several targets, in the order given', () => {
+  assert.deepEqual(parseFactoryArgs(['two', 'one']), { targets: ['two', 'one'], local: false });
+  assert.deepEqual(parseFactoryArgs(['two', '--local', 'one']), { targets: ['two', 'one'], local: true });
 });
 test('parseFactoryArgs refuses an unknown option', () => {
   assert.throws(() => parseFactoryArgs(['demo', '--locl']), /locl/);
@@ -421,6 +555,12 @@ describe('forEachTarget', () => {
     assert.equal(ok, false);
     assert.deepEqual(report, [{ target: 'broken', error: 'target broken: repo and baseBranch are required' }]);
   });
+  test("each target gets its own part of local.mjs (the scripts stops, ready and stats go through here)", async () => {
+    const local = "export default { owner: 'alex', targets: { two: { autoMerge: true } } };\n";
+    const r = root({ one: target({ repo: 'me/one' }), two: target({ repo: 'me/two' }) }, local);
+    const { report } = await forEachTarget([], { factoryRoot: r, remote: remote('') }, async (cfg) => ({ target: cfg.target, autoMerge: cfg.autoMerge }));
+    assert.deepEqual(report, [{ target: 'one', autoMerge: config.autoMerge }, { target: 'two', autoMerge: true }]);
+  });
   test('--current finds its target past one that cannot be loaded', async () => {
     const r = root({ broken: 'export default { repo: "x/y" };\n', two: target({ repo: 'me/two' }) });
     const { ok, report } = await forEachTarget(['--current'], { factoryRoot: r, remote: remote('https://github.com/me/two.git') }, repoOf);
@@ -437,4 +577,129 @@ test("webToken is 'memory' by default; 'file' needs a fixed webPort; anything el
       new RegExp(`webToken 'file' keeps the token per port, so it needs a fixed webPort, not ${webPort}`));
   }
   await assert.rejects(loadSettings('one', { factoryRoot: root({ one: target({ webToken: 'disk' }) }) }), /webToken must be 'memory' or 'file', not "disk"/);
+});
+
+describe('readTargets: the targets one factory serves', () => {
+  const parts = (p, more = '') => `export default { owner: 'alex',${more} targets: ${JSON.stringify(p)} };\n`;
+  const served = (read) => read.targets.map((t) => t.cfg.target);
+
+  test('no name serves every target, in name order', async () => {
+    const read = await readTargets([], { factoryRoot: root({ two: target(), one: target() }) });
+    assert.deepEqual([served(read), read.paused, read.failed], [['one', 'two'], [], []]);
+  });
+  test('no name leaves out the paused targets and names them, without loading their files', async () => {
+    const r = root({ one: target(), two: 'export default {\n' }, parts({ two: { paused: true } }));
+    const read = await readTargets([], { factoryRoot: r });
+    assert.deepEqual([served(read), read.paused, read.failed], [['one'], ['two'], []]);
+  });
+  test('a named target is served, paused or not, in the order given; the other paused ones are still named', async () => {
+    const r = root({ one: target(), two: target(), three: target() }, parts({ two: { paused: true }, three: { paused: true } }));
+    const read = await readTargets(['two', 'one'], { factoryRoot: r });
+    assert.deepEqual([served(read), read.paused], [['two', 'one'], ['three']]);
+  });
+  test('when every target is paused it says so', async () => {
+    const r = root({ one: target(), two: target() }, parts({ one: { paused: true }, two: { paused: true } }));
+    await assert.rejects(readTargets([], { factoryRoot: r }), { message: 'every target is paused: one, two. Name one to serve it: npm start -- one' });
+  });
+  test('no targets at all, or an unknown name, stops the factory', async () => {
+    await assert.rejects(readTargets([], { factoryRoot: root() }), { message: 'no targets in targets/' });
+    await assert.rejects(readTargets(['one', 'nope'], { factoryRoot: root({ one: target() }) }), /unknown target "nope"\. Available: one/);
+  });
+  test('a target named twice is served once; two files of one name are refused', async () => {
+    const r = root({ one: target() });
+    assert.deepEqual(served(await readTargets(['one', 'one', join(r, 'targets', 'one.mjs')], { factoryRoot: r })), ['one']);
+    const other = join(tmp(), 'one.mjs');
+    writeFileSync(other, target());
+    await assert.rejects(readTargets(['one', other], { factoryRoot: r }), { message: 'two targets are named one: rename one of the files' });
+  });
+  test('targets given by path may each have a part in local.mjs', async () => {
+    const dir = tmp(), files = ['x', 'y'].map((n) => join(dir, `${n}.mjs`));
+    for (const f of files) writeFileSync(f, target());
+    const read = await readTargets(files, { factoryRoot: root({}, parts({ x: { model: 'haiku' }, y: { model: 'opus' } })) });
+    assert.deepEqual(read.targets.map((t) => t.cfg.model), ['haiku', 'opus']);
+  });
+
+  test('serving several, a factory-wide key in a target file or a part stops the factory, naming the file and the key', async () => {
+    const inFile = root({ one: target({ pollSec: 30 }), two: target() });
+    await assert.rejects(readTargets([], { factoryRoot: inFile }), { message: "targets/one.mjs sets pollSec, which is the factory's for every target: set it in local.mjs" });
+    const inPart = root({ one: target(), two: target({ webPort: 1 }) }, parts({ one: { maxParallel: 4 } }));
+    await assert.rejects(readTargets([], { factoryRoot: inPart }), { message: "local.mjs targets.one sets maxParallel, which is the factory's for every target: set it in local.mjs, outside targets; "
+      + "targets/two.mjs sets webPort, which is the factory's for every target: set it in local.mjs" });
+  });
+  test('serving several, a factory-wide key with a wrong value stops it the same way', async () => {
+    const r = root({ one: target({ maxParallelChecks: 0 }), two: target() });
+    await assert.rejects(readTargets([], { factoryRoot: r }), /^Error: targets\/one\.mjs sets maxParallelChecks, /);
+  });
+  test('a factory-wide key of a target that is not served, or with one target served, stops nothing', async () => {
+    const r = root({ one: target({ pollSec: 30 }), two: target() }, parts({ two: { paused: true } }));
+    const read = await readTargets([], { factoryRoot: r });
+    assert.equal(read.targets[0].cfg.pollSec, 30);
+    assert.deepEqual(read.targets[0].warnings, ["targets/one.mjs sets pollSec, which is the factory's for every target: set it in local.mjs"]);
+    assert.deepEqual(served(await readTargets(['two'], { factoryRoot: r })), ['two']);
+  });
+
+  test('a target whose settings are wrong is left out with its error; the others are served', async () => {
+    const r = root({ one: "export default { repo: 'a/b' };\n", two: target(), three: 'export default {\n' });
+    const read = await readTargets([], { factoryRoot: r });
+    assert.deepEqual(served(read), ['two']);
+    assert.deepEqual(read.failed.map((f) => f.target), ['one', 'three']);
+    assert.equal(read.failed[0].error, 'target one: repo and baseBranch are required');
+    assert.match(read.failed[1].error, /cannot load settings .*three\.mjs/);
+  });
+  test('when no target can be served it throws, with an error they share said once', async () => {
+    const broken = "export default { repo: 'a/b' };\n";
+    await assert.rejects(readTargets([], { factoryRoot: root({ one: broken }) }), { message: 'target one: repo and baseBranch are required' });
+    await assert.rejects(readTargets([], { factoryRoot: root({ one: broken, two: broken }) }),
+      { message: 'one: target one: repo and baseBranch are required; two: target two: repo and baseBranch are required' });
+    await assert.rejects(readTargets([], { factoryRoot: root({ one: target(), two: target() }, 'export default {};\n') }), /^Error: owner is not set: /);
+  });
+  test('a broken local.mjs or local.web.json is the factory\'s error, not a target\'s', async () => {
+    const r = root({ one: target(), two: target() }, parts({ typo: {} }));
+    await assert.rejects(readTargets([], { factoryRoot: r }), { message: 'local.mjs: targets.typo has no targets/typo.mjs' });
+    const page = root({ one: target(), two: target() });
+    writeFileSync(join(page, 'local.web.json'), '{');
+    await assert.rejects(readTargets([], { factoryRoot: page }), /^Error: local\.web\.json is not valid JSON/);
+  });
+  test('what the factory says about itself comes once', async () => {
+    const r = root({ one: target(), two: target() }, "export default { owner: process.argv ? 'alex' : 'sam' };\n");
+    assert.equal((await readTargets([], { factoryRoot: r })).factoryWarnings.length, 1);
+  });
+  test('--local serves them all on the local model', async () => {
+    const r = root({ one: target({ model: 'opus' }), two: target() }, parts({}, " local: { baseUrl: 'http://h', model: 'qwen' },"));
+    const read = await readTargets([], { factoryRoot: r, local: true });
+    assert.deepEqual(read.targets.map((t) => [t.cfg.model, t.cfg.localRun]), [['qwen', true], ['qwen', true]]);
+  });
+  test("the page's way for a source no served target lists is the factory's warning, not a target's error (ADR 0013)", async () => {
+    const A = 'https://github.com/me/lib-a', B = 'https://github.com/me/lib-b';
+    const r = root({ one: target({ privateSources: [{ url: A, via: 'mirror' }] }), two: target({ privateSources: [{ url: B, via: 'mirror' }] }) },
+      parts({ two: { paused: true } }));
+    writeFileSync(join(r, 'local.web.json'), JSON.stringify({ privateSourceWays: { [A]: 'mirror', [B]: 'mirror' } }));
+    const read = await readTargets([], { factoryRoot: r });
+    assert.deepEqual([served(read), read.failed, read.factoryWarnings],
+      [['one'], [], [`privateSourceWays: ${B} is in no target's privateSources this factory serves (local.web.json); no run takes it`]]);
+    assert.deepEqual((await readTargets(['one', 'two'], { factoryRoot: r })).factoryWarnings, []);
+  });
+  test('serving several, webToken in a target file stops the factory: the cockpit is one for all', async () => {
+    await assert.rejects(readTargets([], { factoryRoot: root({ one: target({ webToken: 'file' }), two: target() }) }),
+      { message: "targets/one.mjs sets webToken, which is the factory's for every target: set it in local.mjs" });
+  });
+  test('settingsDir holds local.mjs and targets/; the run folders stay in the factory folder', async () => {
+    const r = root({ one: target() }), factory = tmp();
+    const { targets: [one] } = await readTargets([], { factoryRoot: factory, settingsDir: r });
+    assert.deepEqual([one.cfg.owner, one.cfg.runDir], ['alex', join(factory, 'runs', 'one')]);
+  });
+});
+
+describe('readOthers: the targets in targets/ the factory does not serve', () => {
+  test('gives each its settings, whether it is paused, and the error of one that cannot be read', async () => {
+    const local = "export default { owner: 'alex', targets: { three: { paused: true, autoMerge: true } } };\n";
+    const r = root({ one: target(), two: target({ repo: 'me/two' }), three: target({ repo: 'me/three' }), broken: 'export default {\n' }, local);
+    const others = await readOthers(['one'], { factoryRoot: r });
+    assert.deepEqual(others.map((o) => [o.target, o.paused, o.settings?.cfg.repo ?? null]), [['broken', false, null], ['three', true, 'me/three'], ['two', false, 'me/two']]);
+    assert.match(others[0].error ?? '', /cannot load settings .*broken\.mjs/);
+    assert.deepEqual([others[1].error, others[1].settings?.cfg.autoMerge], [null, true]);
+  });
+  test('gives none when every target is served', async () => {
+    assert.deepEqual(await readOthers(['one'], { factoryRoot: root({ one: target() }) }), []);
+  });
 });

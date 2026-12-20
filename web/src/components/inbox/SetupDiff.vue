@@ -5,7 +5,7 @@ import { call } from '../../api';
 import AppIcon from '../base/AppIcon.vue';
 import { type DiffFile, filesOf } from '../../model/diff';
 
-const props = defineProps<{ issue: number }>();
+const props = defineProps<{ target: string; issue: number }>();
 const emit = defineEmits<{ progress: [p: { sha: string; read: number; total: number }] }>();
 
 const sha = ref('');
@@ -46,7 +46,7 @@ async function toggle(i: number) {
 }
 
 onMounted(async () => {
-  const r = await call('GET /api/items/:n/setup-diff', { n: props.issue });
+  const r = await call('GET /api/items/:target/:n/setup-diff', { target: props.target, n: props.issue });
   loaded.value = true;
   if (!r.ok) {
     error.value = r.error;

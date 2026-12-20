@@ -242,3 +242,15 @@ test('nothing running with a queue says how many wait for the next poll', async 
   expect(wide.text()).toContain('2 issues wait for the next poll.');
   expect(wide.text()).not.toContain('Nothing to do.');
 });
+
+test('#12 running in two targets shows two cards, each with its own key', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const wide = mountWide([makeRun({ issue: 14, target: 'web', startedAt: NOW - 9000 })]);
+  // Vue finds duplicate keys when it updates a list whose items moved.
+  useCockpitStore().receive({ repo: 'acme/score-pad', phase: 'running', warnings: [], poll: null, nextCheckAt: null,
+    runs: [makeRun({ issue: 12, target: 'web', startedAt: NOW - 9000 }), makeRun({ issue: 12, target: 'api', startedAt: NOW - 1000 })] });
+  await flushPromises();
+  expect(wide.findAllComponents(RunCard).map((c) => c.props('run').target)).toEqual(['web', 'api']);
+  expect(warn.mock.calls.flat().join('\n')).not.toContain('Duplicate keys');
+  warn.mockRestore();
+});

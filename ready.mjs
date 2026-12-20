@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { forEachTarget } from './lib/settings.mjs';
 import { readiness, sortReady } from './lib/ready.mjs';
+import { notOwn } from './lib/routing.mjs';
 import { run } from './lib/exec.mjs';
 
 /** @typedef {{ number: number, title: string, url: string, priority: string | null, effort: string | null }} Ready */
@@ -16,7 +17,8 @@ async function reportOf(cfg, gh) {
   const open = issues.map((i) => i.number);
   const ready = [], skipped = [];
   for (const i of issues) {
-    const reason = readiness(i, cfg, open);
+    // Another factory's issue, or nobody's, would never run here once approved.
+    const reason = notOwn({ kind: 'issue', assignees: i.assignees }, cfg)?.reason ?? readiness(i, cfg, open);
     const entry = { number: i.number, title: i.title, url: i.url, priority: i.priority, effort: i.effort };
     if (reason) skipped.push({ ...entry, reason }); else ready.push(entry);
   }

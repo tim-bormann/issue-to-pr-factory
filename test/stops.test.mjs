@@ -12,7 +12,7 @@ const at = (h) => `2026-11-01T${String(h).padStart(2, '0')}:00:00Z`;
 const says = (body, h, author = OWNER) => ({ author, body, at: at(h) });
 const STOP = stopped('implement', 'A check failed.', 'agent:needs-human');
 const item = (number, comments = [], o = {}) => ({ number, kind: 'issue', title: `Item ${number}`, body: `Body ${number}`, labels: ['agent:needs-human'],
-  comments, headRef: null, ...o });
+  comments, headRef: null, author: OWNER, assignees: [OWNER], ...o });
 
 test('the stop is the newest stop comment by the owner; the answers are the owner\'s later own comments', () => {
   const older = stopped('plan', 'Old.', 'agent:needs-human');
@@ -55,7 +55,26 @@ test('inboxOf: only agent:needs-human items, oldest stop first, hand-set labels 
   ]);
 });
 
+test("inboxOf: only the factory's own stops: issues assigned to its bot, pull requests it opened", () => {
+  const bot = { ...cfg, bot: 'dennis-factory' };
+  const items = [
+    item(1, [says(STOP, 1)], { assignees: ['dennis-factory'] }),
+    item(2, [says(STOP, 2)], { assignees: ['tim-factory'] }),
+    item(3, [says(STOP, 3)], { assignees: [] }),
+    item(4, [says(STOP, 4)], { kind: 'pr', headRef: 'factory/issue-1', author: 'dennis-factory' }),
+    item(5, [says(STOP, 5)], { kind: 'pr', headRef: 'factory/issue-2', author: 'tim-factory' }),
+  ];
+  assert.deepEqual(inboxOf(items, bot, () => false).map((s) => s.number), [1, 4]);
+});
+
 test('inboxOf: each stop carries what the issue or pull request asks for', () => {
   const [s] = inboxOf([item(5, [says(STOP, 1)], { body: 'Make the button blue.' })], cfg, () => false);
   assert.equal(s.body, 'Make the button blue.');
+});
+
+test("with a bot, the stop is the bot's and the answers are any approver's", () => {
+  const who = { ...cfg, bot: 'dennis-factory', approvers: [OWNER, 'tim'] };
+  const comments = [says(STOP, 1, OWNER), says(STOP, 2, 'dennis-factory'), says('do X', 3), says('and Y', 4, 'tim'), says('no', 5, 'sam')];
+  assert.deepEqual(stopOf(comments, who), { stop: STOP, at: at(2), answers: ['do X', 'and Y'] });
+  assert.deepEqual(inboxOf([item(4, comments, { assignees: ['dennis-factory'] })], who, () => false).map((s) => s.answers), [['do X', 'and Y']]);
 });

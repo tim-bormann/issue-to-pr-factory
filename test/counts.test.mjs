@@ -5,7 +5,7 @@ import { countPullRequests, groupStops } from '../lib/counts.mjs';
 
 describe('counts', () => {
   const cfg = { repo: 'dennis-brutski/demo', owner: 'dennis-brutski', states: { needsHuman: 'agent:needs-human' } };
-  const pr = (ref, state, extra = {}) => ({ number: 1, ref, repo: 'dennis-brutski/demo', state, merged: state === 'merged', at: '2026-11-10T10:00:00Z', ...extra });
+  const pr = (ref, state, extra = {}) => ({ number: 1, ref, repo: 'dennis-brutski/demo', state, merged: state === 'merged', at: '2026-11-10T10:00:00Z', author: 'dennis-brutski', ...extra });
   const stopped = (reason, stage = 'implement') => `🏭 **Factory stopped (${stage}).**\n\n${reason}\n\nRemove the \`agent:needs-human\` label to try again.`;
   const notStarted = (reason) => `🏭 **Factory did not start.**\n\nThe ${reason}. Check it, then remove the \`agent:needs-human\` label to approve it again.`;
   const c = (body, extra = {}) => ({ author: 'dennis-brutski', body, at: '2026-11-10T10:00:00Z', ...extra });
@@ -19,6 +19,13 @@ describe('counts', () => {
       pr('factory/issue-6', 'open', { repo: null }), // a deleted fork
     ];
     assert.deepEqual(countPullRequests(prs, cfg), { opened: 4, merged: 2, closedUnmerged: 1, open: 1 });
+  });
+
+  test("countPullRequests counts only the pull requests the factory's bot opened", () => {
+    const bot = { ...cfg, bot: 'dennis-factory' };
+    const prs = [pr('factory/issue-1', 'merged', { author: 'dennis-factory' }), pr('factory/issue-2', 'open', { author: 'tim-factory' }),
+      pr('factory/issue-3', 'open', { author: 'Dennis-Factory' })];
+    assert.deepEqual(countPullRequests(prs, bot), { opened: 2, merged: 1, closedUnmerged: 0, open: 1 });
   });
 
   test('countPullRequests with since leaves out older pull requests', () => {
@@ -37,6 +44,12 @@ describe('counts', () => {
       c(notStarted('issue text was edited after it was approved'), { author: 'Dennis-Brutski' }),
     ];
     assert.deepEqual(groupStops(comments, cfg), [['a check failed', 2], ['edited after approval', 1], ['no changes', 1]]);
+  });
+
+  test("with a bot, groupStops counts the bot's stops, not the owner's", () => {
+    const comments = [c(stopped('`npm test` failed when the factory ran the checks:\n\n```\nx\n```')),
+      c(stopped('The agent produced no changes.'), { author: 'dennis-factory' })];
+    assert.deepEqual(groupStops(comments, { ...cfg, bot: 'dennis-factory' }), [['no changes', 1]]);
   });
 
   test('groupStops with since leaves out older comments', () => {

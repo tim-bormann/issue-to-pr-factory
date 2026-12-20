@@ -60,14 +60,17 @@ test('refresh loads at most every 10 s, and once more at the end of the 10 s whe
   expect(read).toHaveBeenCalledTimes(2);
 });
 
+/** Item #7 of the target score-pad. */
+const SEVEN = { target: 'score-pad', number: 7 };
+
 test('an action runs once while it is under way, shows its outcome and loads the inbox again', async () => {
   const store = useInboxStore();
   let answer: (r: { ok: true }) => void = () => {};
   const action = vi.fn(() => new Promise<{ ok: true }>((resolve) => { answer = resolve; }));
-  const first = store.act(7, action, '#7 retry queued');
-  const second = store.act(7, action, '#7 retry queued');
+  const first = store.act(SEVEN, action, '#7 retry queued');
+  const second = store.act(SEVEN, action, '#7 retry queued');
   expect(action).toHaveBeenCalledTimes(1);
-  expect(store.busy).toEqual([7]);
+  expect(store.busy).toEqual(['score-pad#7']);
   expect(await second).toBe(false);
   answer({ ok: true });
   expect(await first).toBe(true);
@@ -76,9 +79,19 @@ test('an action runs once while it is under way, shows its outcome and loads the
   expect(read).toHaveBeenCalledTimes(1);
 });
 
+test('an action on #12 of one target leaves #12 of another free', async () => {
+  const store = useInboxStore();
+  let answer: (r: { ok: true }) => void = () => {};
+  const first = store.act({ target: 'web', number: 12 }, () => new Promise<{ ok: true }>((resolve) => { answer = resolve; }), 'web');
+  expect(store.busy).toEqual(['web#12']);
+  expect(await store.act({ target: 'api', number: 12 }, async () => ({ ok: true }), 'api')).toBe(true);
+  answer({ ok: true });
+  expect(await first).toBe(true);
+});
+
 test('a refused action shows its error and loads the inbox again', async () => {
   const store = useInboxStore();
-  expect(await store.act(7, async () => ({ ok: false, error: '#7 is not waiting for you' }), 'never shown')).toBe(false);
+  expect(await store.act(SEVEN, async () => ({ ok: false, error: '#7 is not waiting for you' }), 'never shown')).toBe(false);
   expect(useToasts().toasts.value.at(-1)?.text).toBe('#7 is not waiting for you');
   expect(read).toHaveBeenCalledTimes(1);
 });

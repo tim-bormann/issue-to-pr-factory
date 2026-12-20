@@ -6,11 +6,11 @@ import AppToasts from '../shell/AppToasts.vue';
 import StopButton from './StopButton.vue';
 
 vi.mock('../../api', () => ({ call: vi.fn() }));
-const stop = vi.mocked(call as (route: 'POST /api/runs/:issue/stop', params: object) => Promise<Answer<'POST /api/runs/:issue/stop'>>);
+const stop = vi.mocked(call as (route: 'POST /api/runs/:target/:issue/stop', params: object) => Promise<Answer<'POST /api/runs/:target/:issue/stop'>>);
 
 /** The button with the page's toasts beside it, in the document so focus works. */
 function mountStop() {
-  const Page = defineComponent(() => () => h('div', [h(StopButton, { issue: 12 }), h(AppToasts)]));
+  const Page = defineComponent(() => () => h('div', [h(StopButton, { target: 'score-pad', issue: 12 }), h(AppToasts)]));
   return mount(Page, { attachTo: document.body });
 }
 
@@ -77,7 +77,7 @@ test('Stop run calls the stop route once and is disabled until it answers', asyn
   await confirm.trigger('click');
   await confirm.trigger('click');
   expect(stop).toHaveBeenCalledTimes(1);
-  expect(stop).toHaveBeenCalledWith('POST /api/runs/:issue/stop', { issue: 12 });
+  expect(stop).toHaveBeenCalledWith('POST /api/runs/:target/:issue/stop', { target: 'score-pad', issue: 12 });
   expect(confirm.attributes('disabled')).toBeDefined();
   answer({ ok: true, answer: { stopped: 12 } });
   await flushPromises();
@@ -98,7 +98,7 @@ test('an error shows as a toast', async () => {
 });
 
 test('small makes the button small', () => {
-  const button = mount(StopButton, { props: { issue: 12, small: true } });
+  const button = mount(StopButton, { props: { target: 'score-pad', issue: 12, small: true } });
   expect(button.find('.btn-stop').classes()).toContain('btn-sm');
 });
 

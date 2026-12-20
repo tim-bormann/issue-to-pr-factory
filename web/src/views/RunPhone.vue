@@ -1,18 +1,21 @@
 <!-- prototype: runPhoneH, liveConnectingH -->
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import AppIcon from '../components/base/AppIcon.vue';
 import BaseCard from '../components/base/BaseCard.vue';
 import BaseChip from '../components/base/BaseChip.vue';
 import IssueTag from '../components/base/IssueTag.vue';
+import RepoTag from '../components/base/RepoTag.vue';
 import ActivityFeed from '../components/live/ActivityFeed.vue';
 import LiveConnecting from '../components/live/LiveConnecting.vue';
+import LiveRefusals from '../components/live/LiveRefusals.vue';
 import NotRunning from '../components/live/NotRunning.vue';
 import StopButton from '../components/live/StopButton.vue';
 import VerticalSteps from '../components/live/VerticalSteps.vue';
 import { useNow } from '../composables/useNow';
-import { useShownRun } from '../composables/useShownRun';
+import { useRepoLink } from '../composables/useRepoLink';
+import { askedRun, useShownRun } from '../composables/useShownRun';
 import { cachedPercent, clock, duration, money, tokens } from '../model/format';
 import { rounds, roundSeconds, type ShownStep } from '../model/rounds';
 import { useCockpitStore } from '../stores/cockpit';
@@ -21,10 +24,13 @@ const store = useCockpitStore();
 const route = useRoute();
 const now = useNow();
 const run = useShownRun();
+const link = useRepoLink();
 // An ended run's clocks stop at its end.
 const since = (ms: number) => clock(((run.value?.endedAt ?? now.value) - ms) / 1000);
 
-const issue = computed(() => Number(route.params.issue));
+const listed = ref(false);
+
+const asked = computed(() => askedRun(route));
 const running = computed(() => run.value?.status === 'running');
 const all = computed(() => (run.value ? rounds(run.value, now.value) : []));
 const last = computed(() => all.value.at(-1));
@@ -44,10 +50,11 @@ const mini = (s: ShownStep) => [s.kind === 'agent' ? 'a' : 'f', { failed: 'x', r
   />
   <NotRunning
     v-else-if="!run"
-    :issue="issue"
+    :issue="asked?.issue ?? 0"
+    :target="asked?.target"
   >
     <RouterLink
-      to="/live"
+      :to="link('/live')"
       class="back-live"
     >
       Back to Live
@@ -56,12 +63,13 @@ const mini = (s: ShownStep) => [s.kind === 'agent' ? 'a' : 'f', { failed: 'x', r
   <template v-else>
     <div class="head">
       <RouterLink
-        to="/live"
+        :to="link('/live')"
         class="back"
         aria-label="Back to Live"
       >
         <AppIcon name="back" />
       </RouterLink>
+      <RepoTag :target="run.target" />
       <IssueTag :issue="run.issue" />
       <BaseChip
         kind="running"
@@ -72,6 +80,7 @@ const mini = (s: ShownStep) => [s.kind === 'agent' ? 'a' : 'f', { failed: 'x', r
       <span class="grow" />
       <StopButton
         v-if="running"
+        :target="run.target ?? ''"
         :issue="run.issue"
       />
     </div>
@@ -148,7 +157,10 @@ const mini = (s: ShownStep) => [s.kind === 'agent' ? 'a' : 'f', { failed: 'x', r
       class="usage"
       aria-label="Usage"
     >
-      <div>
+      <div
+        data-u="cost"
+        title="What the run has cost so far: an estimate at API list price, not your bill"
+      >
         <div class="faint u-l">
           cost
         </div>
@@ -172,11 +184,23 @@ const mini = (s: ShownStep) => [s.kind === 'agent' ? 'a' : 'f', { failed: 'x', r
           {{ tokens(run.tokensOut) }}
         </div>
       </div>
-      <div
+      <button
         v-if="run.denials"
+        type="button"
         class="denied"
+        :aria-expanded="listed"
+        @click="listed = !listed"
       >
-        <AppIcon name="warn" />{{ run.denials }} denied <span class="faint denied-n">a tool the agent tried was refused</span>
+        <AppIcon name="warn" />{{ run.denials }} denied <span class="faint denied-n">a tool the agent tried was refused</span><AppIcon
+          name="chevR"
+          class="chev"
+        />
+      </button>
+      <div
+        v-if="listed && run.denials"
+        class="listed"
+      >
+        <LiveRefusals :run="run" />
       </div>
     </BaseCard>
     <BaseCard
@@ -216,7 +240,9 @@ const mini = (s: ShownStep) => [s.kind === 'agent' ? 'a' : 'f', { failed: 'x', r
 .vnow.parked{background:var(--wait-bg);border-color:var(--wait)}
 .usage{padding:.9rem;display:grid;grid-template-columns:repeat(3,1fr);gap:.75rem}
 .u-l{font-size:var(--t-xs)}.u-v{font-size:var(--t-lg)}
-.denied{grid-column:span 3;color:var(--wait);font-size:var(--t-sm);font-weight:600;display:flex;gap:.4rem;align-items:center}
+.denied{grid-column:span 3;color:var(--wait);font-size:var(--t-sm);font-weight:600;display:flex;gap:.4rem;align-items:center;min-height:2.95rem;padding:0;border:0;background:none;text-align:left;cursor:pointer}
+.chev{margin-left:auto}.denied[aria-expanded=true] .chev{transform:rotate(90deg)}
+.listed{grid-column:span 3}
 .denied-n{font-weight:400;font-size:var(--t-xs)}
 summary{display:flex;align-items:center;gap:.6rem;min-height:2.95rem;padding:0 .9rem;font-weight:600;cursor:pointer;list-style:none}
 .act-n{font-weight:400;font-size:var(--t-sm)}

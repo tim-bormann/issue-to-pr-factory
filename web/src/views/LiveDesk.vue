@@ -6,6 +6,7 @@ import AppIcon from '../components/base/AppIcon.vue';
 import BaseCard from '../components/base/BaseCard.vue';
 import BaseChip from '../components/base/BaseChip.vue';
 import IssueTag from '../components/base/IssueTag.vue';
+import RepoTag from '../components/base/RepoTag.vue';
 import StatusDot from '../components/base/StatusDot.vue';
 import ActivityFeed from '../components/live/ActivityFeed.vue';
 import IdleReadout from '../components/live/IdleReadout.vue';
@@ -17,17 +18,17 @@ import RunPipeline from '../components/live/RunPipeline.vue';
 import StopButton from '../components/live/StopButton.vue';
 import UsageCard from '../components/live/UsageCard.vue';
 import { useNow } from '../composables/useNow';
-import { useShownRun } from '../composables/useShownRun';
+import { askedRun, useShownRun } from '../composables/useShownRun';
 import { clock } from '../model/format';
-import { useCockpitStore } from '../stores/cockpit';
+import { runKey, useCockpitStore } from '../stores/cockpit';
 import { useSettingsStore } from '../stores/settings';
 
 const store = useCockpitStore();
 const now = useNow();
 const run = useShownRun();
 const route = useRoute();
-/** On /run/<n>, the issue asked for. */
-const asked = computed(() => (route.name === 'run' ? Number(route.params.issue) : null));
+/** On a run page, the issue asked for. */
+const asked = computed(() => askedRun(route));
 // An ended run's clocks stop at its end.
 const since = (ms: number) => clock(((run.value?.endedAt ?? now.value) - ms) / 1000);
 const live = computed(() => store.connection === 'live');
@@ -45,7 +46,8 @@ if (!settings.settings) void settings.load();
   <template v-else-if="!run">
     <NotRunning
       v-if="asked !== null"
-      :issue="asked"
+      :issue="asked.issue"
+      :target="asked.target"
     />
     <LiveEmpty v-else />
   </template>
@@ -53,6 +55,7 @@ if (!settings.settings) void settings.load();
     <div class="top">
       <div class="head">
         <div class="title-row">
+          <RepoTag :target="run.target" />
           <IssueTag
             :issue="run.issue"
             big
@@ -76,7 +79,7 @@ if (!settings.settings) void settings.load();
             title="The branch the run works on"
           ><AppIcon name="branch" /><span class="mono ell">factory/issue-{{ run.issue }}</span></span>
           <a
-            :href="`https://github.com/${store.state?.repo}/issues/${run.issue}`"
+            :href="`https://github.com/${run.repo ?? store.state?.repo}/issues/${run.issue}`"
             target="_blank"
             rel="noopener"
             title="Open the issue on GitHub in a new tab"
@@ -85,7 +88,8 @@ if (!settings.settings) void settings.load();
       </div>
       <StopButton
         v-if="run.status === 'running'"
-        :key="run.issue"
+        :key="runKey(run)"
+        :target="run.target ?? ''"
         :issue="run.issue"
       />
     </div>

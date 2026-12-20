@@ -25,5 +25,5 @@ withDefaults(
 .btn-sm{min-height:1.9rem;padding:0 .65rem;font-size:var(--t-xs)}
 .btn-icon{width:2.25rem;padding:0}
 .btn[disabled]{opacity:.45;cursor:not-allowed;filter:none;transform:none}
-:global(.phone) .btn{min-height:2.95rem;font-size:var(--t-md)}
+.phone .btn{min-height:2.95rem;font-size:var(--t-md)}
 </style>

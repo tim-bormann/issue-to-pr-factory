@@ -16,10 +16,11 @@ const time = (i: Item): number => (i.kind !== 'ready' && i.kind !== 'backlog' &&
  */
 export function itemsOf(inbox: Inbox | null): Item[] {
   if (!inbox) return [];
-  const setup = new Set(inbox.setup.map((s) => s.number));
+  const key = (s: { target: string; number: number }) => `${s.target}#${s.number}`;
+  const setup = new Set(inbox.setup.map(key));
   const stops: Item[] = [
     ...inbox.setup.map((item) => ({ kind: 'setup', item }) as const),
-    ...inbox.stopped.filter((s) => !setup.has(s.number)).map((item) => ({ kind: 'stopped', item }) as const),
+    ...inbox.stopped.filter((s) => !setup.has(key(s))).map((item) => ({ kind: 'stopped', item }) as const),
   ];
   // A stable sort: items with the same time keep the server's order.
   stops.sort((a, b) => time(b) - time(a) || 0);

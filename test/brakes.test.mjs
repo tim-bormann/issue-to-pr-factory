@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { protectedPathViolations as check, attributionViolations, workflowChanges, additionsOnly, skippedTests, strayDotfiles, secretViolations, addedLines, binaryFiles } from '../lib/brakes.mjs';
+import { cleanPng, binaryVersions } from '../lib/brakes.mjs';
+import { deflateSync } from 'node:zlib';
+import { SIGNATURE, chunk, ihdr, png } from './fakes/png.mjs';
 import scorePad from './fixtures/web-app-target.mjs';
 
 // The web app target: its protections must stay exactly what they were.
@@ -185,4 +188,83 @@ test('binaryFiles lists the files a diff shows only as binary, added or changed,
     `diff --git a/${token} b/${token}`, `Binary files /dev/null and b/${token} differ`,
     'diff --git a/x.js b/x.js', '--- a/x.js', '+++ b/x.js', '@@ -1 +1 @@', '+Binary files a/q and b/q differ'].join('\n');
   assert.deepEqual(binaryFiles(diff), ['bin.dat', 'my img.png', '(a file whose name looks like a secret)']);
+});
+
+const PNG_TOKEN = 'gh' + 'p_' + 'a'.repeat(36);
+test('a plain PNG is accepted, also with several IDAT chunks and the harmless chunks', () => {
+  assert.equal(cleanPng(png()), true);
+  assert.equal(cleanPng(png('abc', { extra: [chunk('sRGB', '\0'), chunk('gAMA', '\0\0\0\x01'), chunk('pHYs', '\0'.repeat(9))] })), true);
+  const z = deflateSync(Buffer.from('\0plain'));
+  assert.equal(cleanPng(Buffer.concat([SIGNATURE, ihdr(5, 1), chunk('IDAT', z.subarray(0, 4)), chunk('IDAT', z.subarray(4)), chunk('IEND')])), true);
+});
+test('the size of a PNG is counted per row and colour type', () => {
+  const make = (head, size) => Buffer.concat([SIGNATURE, head, chunk('IDAT', deflateSync(Buffer.alloc(size))), chunk('IEND')]);
+  for (const [color, depth, size] of [[2, 8, 2 * 10], [6, 8, 2 * 13], [4, 16, 2 * 13], [3, 1, 2 * 2], [0, 4, 2 * 3]]) {
+    assert.equal(cleanPng(make(ihdr(3, 2, { color, depth }), size)), true, `colour ${color}, depth ${depth}`);
+    assert.equal(cleanPng(make(ihdr(3, 2, { color, depth }), size - 1)), false, `colour ${color}, one byte short`);
+    assert.equal(cleanPng(make(ihdr(3, 2, { color, depth }), size + 1)), false, `colour ${color}, one byte over`);
+  }
+  assert.equal(cleanPng(make(ihdr(3, 2, { color: 5 }), 8)), false, 'a colour type that does not exist');
+  assert.equal(cleanPng(make(ihdr(3, 2, { color: 2, depth: 4 }), 12)), false, 'a depth the colour type does not have');
+});
+test('a PNG with a text, metadata or unknown chunk is refused', () => {
+  for (const type of ['tEXt', 'zTXt', 'iTXt', 'eXIf', 'iCCP', 'abCd']) assert.equal(cleanPng(png('plain', { extra: [chunk(type, 'a\0b')] })), false, type);
+});
+test('a PNG with bytes after IEND or left over inside IDAT is refused', () => {
+  assert.equal(cleanPng(Buffer.concat([png(), Buffer.from('x')])), false);
+  assert.equal(cleanPng(Buffer.concat([png(), chunk('IEND')])), false);
+  assert.equal(cleanPng(png('plain', { idat: Buffer.concat([deflateSync(Buffer.from('\0plain')), Buffer.from('left over')]) })), false);
+});
+test('a PNG with a wrong checksum is refused', () => {
+  const bad = png();
+  bad[bad.length - 1] ^= 1;
+  assert.equal(cleanPng(bad), false);
+});
+test('a PNG cut off anywhere is refused, never an error', () => {
+  const whole = png();
+  for (let n = 0; n < whole.length; n++) assert.equal(cleanPng(whole.subarray(0, n)), false, `cut at ${n}`);
+});
+test('a PNG without IHDR first or without image data is refused', () => {
+  assert.equal(cleanPng(Buffer.concat([SIGNATURE, chunk('gAMA', '\0\0\0\x01'), png().subarray(8)])), false);
+  assert.equal(cleanPng(Buffer.concat([SIGNATURE, ihdr(5, 1), chunk('IEND')])), false);
+  assert.equal(cleanPng(png('plain', { extra: [ihdr(5, 1)] })), false, 'a second IHDR');
+});
+test('an interlaced PNG is refused', () => assert.equal(cleanPng(png('plain', { interlace: 1 })), false));
+test('a PNG over the size limit is refused', () => {
+  const side = 10_001, idat = chunk('IDAT', deflateSync(Buffer.alloc((side + 1) * side)));
+  assert.equal(cleanPng(Buffer.concat([SIGNATURE, ihdr(side, side), idat, chunk('IEND')])), false);
+});
+test('a token in a PNG, as pixel values or in the bytes of a chunk, is refused', () => {
+  const asPixels = png(PNG_TOKEN);
+  assert.ok(!asPixels.includes(PNG_TOKEN), 'the token shows only in the unpacked data');
+  assert.equal(cleanPng(asPixels), false);
+  assert.equal(cleanPng(png('plain', { extra: [chunk('PLTE', PNG_TOKEN)] })), false);
+});
+test('a text file is not a clean PNG, whatever its name', () => assert.equal(cleanPng(Buffer.from('just text in x.png\n')), false));
+
+test('binaryVersions gives each binary version with its content id, from ordinary and merge commits, not deletes', () => {
+  const id = (c) => c.repeat(40), none = id('0');
+  const patch = ['diff --git a/a.png b/a.png', 'new file mode 100644', `index ${none}..${id('1')}`, 'Binary files /dev/null and b/a.png differ',
+    'diff --git a/my img.png b/my img.png', `index ${id('1')}..${id('2')} 100644`, 'Binary files a/my img.png and b/my img.png differ',
+    'diff --git "a/t\\tb.png" "b/t\\tb.png"', `index ${none}..${id('3')}`, 'Binary files /dev/null and "b/t\\tb.png" differ',
+    'diff --git a/old.bin b/old.bin', 'deleted file mode 100644', `index ${id('4')}..${none}`, 'Binary files a/old.bin and /dev/null differ',
+    'diff --combined m.bin', `index ${id('5')},${id('6')}..${id('7')}`, 'Binary files differ',
+    `diff --git a/${PNG_TOKEN} b/${PNG_TOKEN}`, `index ${none}..${id('8')}`, `Binary files /dev/null and b/${PNG_TOKEN} differ`,
+    'diff --git a/x.js b/x.js', `index ${id('a')}..${id('b')} 100644`, '--- a/x.js', '+++ b/x.js', '@@ -1 +1 @@', '+Binary files a/q and b/q differ'].join('\n');
+  assert.deepEqual(binaryVersions(patch), [{ file: 'a.png', id: id('1') }, { file: 'my img.png', id: id('2') }, { file: 't\\tb.png', id: id('3') },
+    { file: 'm.bin', id: id('7') }, { file: '(a file whose name looks like a secret)', id: id('8') }]);
+});
+test('binaryVersions reads a name that holds a Unicode line separator', () => {
+  for (const c of ['\u2028', '\u2029']) {
+    const file = `a${c}b.dat`, id = '1'.repeat(40);
+    const patch = `diff --git a/${file} b/${file}\nindex ${'0'.repeat(40)}..${id}\nBinary files /dev/null and b/${file} differ\n`
+      + `diff --combined ${file}\nindex ${id},${id}..${id}\nBinary files differ\n`;
+    assert.deepEqual(binaryVersions(patch), [{ file, id }, { file, id }]);
+  }
+});
+
+test('addedLines gives the lines a merge commit adds itself, not those one of its parents has', () => {
+  const patch = ['diff --git a/a.txt b/a.txt', '--- a/a.txt', '+++ b/a.txt', '@@ -1 +1,2 @@', ' one', '+two',
+    'diff --combined m.txt', 'index 1,2..3', '--- a/m.txt', '+++ b/m.txt', '@@@ -4,3 -4,3 +4,5 @@@ x', '  both', '+ from parent two', ' +from parent one', '- gone', ' -gone', '++own', '  both', '++last'].join('\n');
+  assert.deepEqual(addedLines(patch), [{ file: 'a.txt', line: 2, text: 'two' }, { file: 'm.txt', line: 7, text: 'own' }, { file: 'm.txt', line: 9, text: 'last' }]);
 });

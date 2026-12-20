@@ -5,15 +5,20 @@ import { useRouter } from 'vue-router';
 import AppIcon from '../base/AppIcon.vue';
 import StatusDot from '../base/StatusDot.vue';
 import { useAccess } from '../../composables/useAccess';
+import { useRepoLink } from '../../composables/useRepoLink';
 import { timeOfDay } from '../../model/format';
 import { hasSettings } from '../../router';
 import { useCockpitStore } from '../../stores/cockpit';
+import { useReposStore } from '../../stores/repos';
 import FactoryStop from './FactoryStop.vue';
+import RepoPicker from './RepoPicker.vue';
 import ThemeSwitch from './ThemeSwitch.vue';
 import WarningsPopover from './WarningsPopover.vue';
 
 const store = useCockpitStore();
+const repos = useReposStore();
 const router = useRouter();
+const link = useRepoLink();
 
 const phase = computed(() => store.state?.phase);
 // The poll line starts with the loop's own count ("2 running" or "0 eligible"), which the bar already shows.
@@ -26,6 +31,9 @@ const pollParts = computed(() => {
 // Null before the first check, and once the factory is stopping: then no check comes.
 const nextCheckAt = computed(() => store.state?.nextCheckAt ?? null);
 const warnings = computed(() => store.state?.warnings ?? []);
+const warningTargets = computed(() => store.state?.warningTargets ?? []);
+// One warning names its target on the button, while several are served.
+const warnTarget = computed(() => (repos.several && warnings.value.length === 1 ? warningTargets.value[0] ?? null : null));
 const warnOpen = ref(false);
 // Closed once the warnings are gone, so a warning that comes back later does not open them by itself.
 watch(() => warnings.value.length, (n) => {
@@ -43,7 +51,9 @@ const where = useAccess().data;
     :class="{ halted: store.halted }"
     aria-label="Factory status"
   >
+    <RepoPicker v-if="repos.several" />
     <span
+      v-else
       class="sb-repo"
       title="The repository the factory works on"
     ><AppIcon
@@ -60,6 +70,16 @@ const where = useAccess().data;
       class="sb-i run"
       title="How many runs are going now"
     ><StatusDot tone="run" />running · {{ store.running.length }}</span>
+    <RouterLink
+      v-for="t in repos.halted"
+      :key="t"
+      class="sb-i halt"
+      :to="link('/repos')"
+      data-halted
+      title="A fatal error halted this target; the others go on. See Repos"
+    >
+      <AppIcon name="x" />{{ t }} halted
+    </RouterLink>
     <span
       v-if="nextCheckAt !== null"
       class="sb-i"
@@ -84,7 +104,7 @@ const where = useAccess().data;
         title="Show or hide the warnings"
         :aria-expanded="warnOpen"
         @click="warnOpen = !warnOpen"
-      ><AppIcon name="warn" />{{ warnings.length }} warning{{ warnings.length > 1 ? 's' : '' }}</button>
+      ><AppIcon name="warn" />{{ warnings.length }} warning{{ warnings.length > 1 ? 's' : '' }}{{ warnTarget ? ` · ${warnTarget}` : '' }}</button>
     </span>
     <span class="grow" />
     <FactoryStop />
@@ -108,6 +128,7 @@ const where = useAccess().data;
   <WarningsPopover
     v-model:open="warnOpen"
     :warnings="warnings"
+    :targets="repos.several ? warningTargets : []"
   />
 </template>
 
@@ -116,6 +137,7 @@ const where = useAccess().data;
 .sb-i{display:inline-flex;align-items:center;gap:.4rem;color:var(--text-2)}
 .sb-i.run{color:var(--run)}
 .sb-i.strong{font-weight:600}
+.sb-i.halt{color:var(--fail);font-weight:600;text-decoration:none}
 .sb-wait{color:var(--wait);font-weight:600}
 .sb-repo{font-family:var(--f-mono);font-weight:600;color:var(--text);display:inline-flex;align-items:center;gap:.5rem}
 .fac{color:var(--run)}

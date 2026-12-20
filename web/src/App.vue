@@ -1,31 +1,41 @@
 <!-- prototype: render (the frame, the phone's top line and .is-off) -->
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, watch, watchEffect } from 'vue';
-import { START_LOCATION, useRouter } from 'vue-router';
+import { START_LOCATION, useRoute, useRouter } from 'vue-router';
 import { connect } from './api';
 import AppIcon from './components/base/AppIcon.vue';
 import BasePill from './components/base/BasePill.vue';
 import AppBanner from './components/shell/AppBanner.vue';
 import AppToasts from './components/shell/AppToasts.vue';
+import FilterNote from './components/shell/FilterNote.vue';
 import PhoneTabs from './components/shell/PhoneTabs.vue';
+import RepoPicker from './components/shell/RepoPicker.vue';
 import RunRail from './components/shell/RunRail.vue';
 import StatusBar from './components/shell/StatusBar.vue';
 import { useAccess } from './composables/useAccess';
 import { useLayout } from './composables/useLayout';
 import { useTheme } from './composables/useTheme';
 import { hasSettings } from './router';
-import { useCockpitStore } from './stores/cockpit';
+import { runKey, useCockpitStore } from './stores/cockpit';
 import { useInboxStore } from './stores/inbox';
+import { useReposStore } from './stores/repos';
 import FactoryEnded from './views/FactoryEnded.vue';
 import LoggedOut from './views/LoggedOut.vue';
 
 const store = useCockpitStore();
 const layout = useLayout();
 const router = useRouter();
+const route = useRoute();
+// The views the repo filter narrows say so above their content.
+const filtered = computed(() => ['live', 'inbox', 'history', 'stats'].includes(String(route.name)));
 useTheme();
 const inbox = useInboxStore();
-// A run that stops or ends may change what waits for the owner: the store reads the inbox at most every 10 s.
-watch(() => store.state, () => inbox.refresh());
+const repos = useReposStore();
+// A poll, or a run that starts or ends, may change what waits for the owner: the store reads the inbox at most every
+// 10 s. An agent's step changes nothing there, and each read costs GitHub points for every target.
+watch(() => store.state && JSON.stringify([store.state.nextCheckAt, store.running.map(runKey)]), () => inbox.refresh());
+// A new warning may say a target halted: the targets are read again at most every 2 s.
+watch(() => store.state, () => repos.refresh());
 // The tab names the target and how many wait, so another tab can tell.
 watchEffect(() => {
   const repo = store.state?.repo;
@@ -53,6 +63,7 @@ const stopFocus = router.afterEach((to, from, failure) => {
 
 let close: (() => void) | undefined;
 onMounted(() => {
+  void repos.load();
   close = connect({ state: (s) => store.receive(s), lost: () => store.lost(), loggedOut: () => store.loggedOut() });
 });
 // A stopped factory does not come back: the page stops retrying.
@@ -82,11 +93,14 @@ onUnmounted(() => {
       @click.prevent="focusMain"
     >Skip to content</a>
     <div class="top">
-      <AppIcon
-        name="factory"
-        class="fac"
-      />
-      <span class="mono repo">{{ store.state?.repo }}</span>
+      <RepoPicker v-if="repos.several" />
+      <template v-else>
+        <AppIcon
+          name="factory"
+          class="fac"
+        />
+        <span class="mono repo">{{ store.state?.repo }}</span>
+      </template>
       <span class="grow" />
       <BasePill
         v-if="store.halted"
@@ -125,6 +139,7 @@ onUnmounted(() => {
       class="scroll"
       tabindex="-1"
     >
+      <FilterNote v-if="filtered" />
       <RouterView />
     </main>
     <PhoneTabs :waiting="inbox.count" />
@@ -149,6 +164,7 @@ onUnmounted(() => {
         class="main"
         tabindex="-1"
       >
+        <FilterNote v-if="filtered" />
         <RouterView />
       </main>
     </div>

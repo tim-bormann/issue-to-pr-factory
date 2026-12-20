@@ -7,6 +7,7 @@ import { run } from '../lib/exec.mjs';
 import { workspace } from '../lib/workspace.mjs';
 import * as ws from '../lib/workspace.mjs';
 import { fakeWorkspace } from './fakes/workspace.mjs';
+import { fakeView } from './fakes/workspace.mjs';
 import { FAKE_BWRAP_BIN } from './behavior/world.mjs';
 import { tempDir } from './fakes/tmp.mjs';
 import { pathWith } from './fakes/path.mjs';
@@ -19,7 +20,7 @@ const ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
 const rewrite = (file, text) => { rmSync(file); writeFileSync(file, text); };
 
 // The factory's git runs under bwrap. Inside an agent's own sandbox bwrap cannot start: the fake runs git unconfined there,
-// and the tests that prove the confinement skip. On Windows git runs unconfined (ADR 0013): no probe, no fake.
+// and the tests that prove the confinement skip. On Windows git runs unconfined (ADR 0014): no probe, no fake.
 const bwrapWorks = !WINDOWS && (await run('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'])).code === 0;
 if (!WINDOWS && !bwrapWorks) process.env.PATH = pathWith(FAKE_BWRAP_BIN);
 const real = { skip: BWRAP_ONLY || (bwrapWorks ? false : 'bwrap probe failed on this machine') };
@@ -159,6 +160,26 @@ describe('worktrees and branches', () => {
     assert.match(await git(seed, 'ls-remote', origin, 'factory/issue-7'), /factory\/issue-7/);
     await git(dir, 'commit', '-q', '--amend', '-m', 'rewritten');
     await assert.rejects(ws.push(dir, 'factory/issue-7', (await ws.headInfo(dir)).sha));
+  });
+  test("with the bot's gh folder, push still publishes the branch", async () => {
+    const { dir } = await ws.ensureWorktree(root, 7, 'master'); await commitFile(dir, 'x.txt');
+    await ws.push(dir, 'factory/issue-7', (await ws.headInfo(dir)).sha, join(root, 'gh-factory'));
+    assert.match(await git(seed, 'ls-remote', origin, 'factory/issue-7'), /factory\/issue-7/);
+  });
+  test("the bot's credential replaces the person's git helpers with gh in the bot's folder", async () => {
+    const dir = tempDir('factory-cred-');
+    // A gh that answers the credential request with the folder it was given, and the person's own helper in their git config.
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin', 'gh'), '#!/bin/sh\ncat >/dev/null\necho username=x-access-token\necho "password=$GH_CONFIG_DIR"\n');
+    chmodSync(join(dir, 'bin', 'gh'), 0o755);
+    writeFileSync(join(dir, 'gitconfig'), '[credential]\n\thelper = "!f() { echo username=person; echo password=persons-token; }; f"\n[credential "https://github.com"]\n\thelper = "!f() { echo password=persons-gh-token; }; f"\n');
+    const { config, env } = ws.botCredential('/home/me/.config/gh/factory');
+    const r = await run('git', [...config, 'credential', 'fill'], {
+      input: 'protocol=https\nhost=github.com\n\n',
+      env: { ...env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^password=\/home\/me\/\.config\/gh\/factory$/m);
   });
   test('removeWorktree leaves no directory and no local branch', async () => {
     const { dir } = await ws.ensureWorktree(root, 7, 'master');
@@ -705,6 +726,24 @@ describe('handle guard', () => {
     const reads = [['changes', () => view.changes()], ['diff', () => view.diff('a.txt')], ['messages', () => view.messages()]];
     for (const [name, call] of reads)
       await assert.rejects(call, /credential\.helper/, name);
+  });
+
+  test('the view gives the bytes of a content id as they are, and null for one it cannot read', async () => {
+    const h = handle();
+    const { dir } = await h.ensureWorktree(7);
+    const bytes = Buffer.from([0x89, 0x50, 0, 0xff, 0x0a]);
+    writeFileSync(join(dir, 'x.bin'), bytes);
+    await git(dir, 'add', '-A'); await git(dir, 'commit', '-q', '-m', 'add x.bin');
+    const view = await h.againstBase(dir);
+    const id = await git(dir, 'rev-parse', 'HEAD:x.bin');
+    assert.ok((await view.binaryPatches()).includes(`..${id}`));
+    assert.deepEqual(await view.blob(id), bytes);
+    assert.equal(await view.blob('1'.repeat(40)), null);
+    assert.equal(await view.blob('HEAD:x.bin'), null, 'only a content id');
+    assert.deepEqual(Object.keys(fakeView()).sort(), Object.keys(view).sort());
+    await plant();
+    await assert.rejects(() => view.blob(id), /credential\.helper/);
+    await assert.rejects(() => view.binaryPatches(), /credential\.helper/);
   });
 
   test('a changed .git link stops git in that worktree', async () => {

@@ -1,5 +1,5 @@
 // What the tests skip on Windows, and why: there the factory runs under an account of its own, and that account
-// is the boundary, not bwrap (docs/adr/0013-on-windows-the-account-is-the-boundary.md). A test that checks what
+// is the boundary, not bwrap (docs/adr/0014-on-windows-the-account-is-the-boundary.md). A test that checks what
 // bwrap guarantees on Linux skips there; one that checks what the factory does with a run's result does not.
 export const WINDOWS = process.platform === 'win32';
 

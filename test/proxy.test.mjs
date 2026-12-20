@@ -123,7 +123,7 @@ test('a listed host that does not resolve gets a 502 and is not recorded as refu
   } finally { await proxy.close(); }
 });
 
-// The socket is for the bridge inside bwrap; on Windows there is neither (ADR 0013).
+// The socket is for the bridge inside bwrap; on Windows there is neither (ADR 0014).
 const unix = !WINDOWS && await new Promise((r) => { const s = createServer().once('error', () => r(false)); s.listen(`${tempDir('sock-')}/probe.sock`, () => s.close(() => r(true))); });
 const sockets = { timeout: LIMIT, skip: BWRAP_ONLY || (unix ? false : 'this sandbox forbids Unix sockets') };
 test('startProxy listens on proxy.sock in its folder, and close removes it', sockets, async (t) => {

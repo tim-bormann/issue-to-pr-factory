@@ -489,7 +489,7 @@ test('schemas require every field', () => {
   for (const s of Object.values(schemas)) assert.deepEqual([...s.required].sort(), Object.keys(s.properties).sort());
 });
 // Real bwrap, as in confine.test.mjs: skipped inside an agent's own sandbox, never in the factory's check run.
-// On Windows the checks run unconfined (ADR 0013): `runs` runs there too, `real` (bwrap's own guarantees) does not.
+// On Windows the checks run unconfined (ADR 0014): `runs` runs there too, `real` (bwrap's own guarantees) does not.
 const bwrapWorks = !WINDOWS && (() => { try { execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 const real = { skip: BWRAP_ONLY || (bwrapWorks ? false : 'bwrap probe failed on this machine') };
 const runs = { skip: WINDOWS ? false : real.skip };
@@ -2559,6 +2559,17 @@ describe('session usage', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  test('a session killed before its result still logs how many tool calls were refused', async () => {
+    const event = (id) => JSON.stringify({ type: 'system', subtype: 'permission_denied', tool_name: 'Read', tool_use_id: id, message: 'No.' });
+    for (const localRun of [false, true]) {
+      const { d, logs, root } = setup([{ stdout: `${event('a')}\n${event('b')}`, r: { ok: false, output: null, reason: 'timed out', sessionId: 's' } }]);
+      try {
+        await runItem(issue, 'implement', { ...d, cfg: { ...d.cfg, localRun } }, 4201);
+        assert.ok(logs.includes('#7 gate session ended · 2 denied'), logs.join('\n'));
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }
+  });
+
   test('one session so far is named in the singular', async () => {
     const gate = { confidence: 87, questions: [] }, work = { status: 'complete', summary: 'Changed undo.', detail: '' }, review = { verdict: 'clean', findings: [] };
     const { d, opened, root } = setup([{ stdout: result(gate, 2, 0.1), r: ok(gate) }, { r: ok(work) }, { r: ok(review) }]);
@@ -3571,18 +3582,33 @@ describe('live steps and stopping by hand', () => {
       assert.equal(runs.size, 0, 'the run is no longer recorded once it ended');
     });
 
-    // Parked while its checks run (between sessions, no stopper): the run still pushes and opens its pull request.
-    const parkedInChecks = (d) => {
-      const checks = d.deps.runChecks;
-      d.deps.runChecks = async (...a) => { await d.deps.board.halt(fatal); return checks(...a); };
+    // Parked while its push is under way, too late to stop it: the run still opens its pull request.
+    const parkedInPush = (d) => {
+      const push = d.deps.ws.push;
+      d.deps.ws.push = async (...a) => { await d.deps.board.halt(fatal); return push(...a); };
     };
 
-    test('an implement run parked during its checks keeps its pull request but is not marked done', async () => {
+    for (const [stage, item, agent] of /** @type {const} */ ([['implement', issue, [gate(90), work(), review()]], ['review', pr(), [work()]]]))
+      test(`${stage}: a run parked during its checks pushes nothing and opens no pull request`, async () => {
+        const { events, all: [d] } = sharing(1, { agent: [...agent] });
+        const checks = d.deps.runChecks;
+        d.deps.runChecks = async (...a) => { await d.deps.board.halt(fatal); return checks(...a); };
+        const r = await runItem(item, stage, d.deps, 4201);
+        assert.equal(d.checksRan, true);
+        assert.equal(r.outcome, 'parked');
+        assert.deepEqual(d.pushed, []);
+        assert.deepEqual(d.opened, []);
+        const n = item.number;
+        assert.deepEqual(events, [`${n}:agent:in-progress`, `${n}:agent:needs-human`, `${n}:comment`, `${n}:-agent:in-progress`]);
+        assert.match(d.comments[0], /The factory hit an error: .*credential\.helper/);
+      });
+
+    test('an implement run parked during its push keeps its pull request but is not marked done', async () => {
       const { events, all: [d] } = sharing(1, { agent: [gate(90), work(), review()] });
       d.deps.cfg = { ...d.deps.cfg, autoMerge: true };
       d.deps.gh.autoMerge = async () => { throw new Error('no auto-merge for a parked run'); };
       d.deps.gh.pullRequestSize = async () => { throw new Error('no auto-merge for a parked run'); };
-      parkedInChecks(d);
+      parkedInPush(d);
       const r = await runItem(issue, 'implement', d.deps, 4201);
       assert.equal(r.outcome, 'done');
       assert.match(r.detail, /^https:\/\/github\.com\/x\/y\/pull\/50\n/);
@@ -3592,10 +3618,10 @@ describe('live steps and stopping by hand', () => {
       assert.match(d.comments[1], /Pull request: https:\/\/github\.com\/x\/y\/pull\/50/);
     });
 
-    test('an implement draft parked during its checks is done with its link, drops its trigger and says nothing more', async () => {
+    test('an implement draft parked during its push is done with its link, drops its trigger and says nothing more', async () => {
       const concern = ok({ verdict: 'clean', findings: [], test_concerns: ['the undo test checks nothing'] });
       const { events, all: [d] } = sharing(1, { agent: [gate(90), work(), concern] });
-      parkedInChecks(d);
+      parkedInPush(d);
       const r = await runItem(issue, 'implement', d.deps, 4201);
       assert.equal(r.outcome, 'done');
       assert.match(r.detail, /^https:\/\/github\.com\/x\/y\/pull\/50\ndraft: /);
@@ -3604,9 +3630,9 @@ describe('live steps and stopping by hand', () => {
       assert.match(d.comments[1], /Pull request: /);
     });
 
-    test('a rework parked during its checks pushes but keeps its trigger', async () => {
+    test('a rework parked during its push pushes but keeps its trigger', async () => {
       const { events, all: [d] } = sharing(1, { agent: [work()] });
-      parkedInChecks(d);
+      parkedInPush(d);
       const r = await runItem(pr(), 'review', d.deps, 4201);
       assert.equal(r.outcome, 'done');
       assert.deepEqual(d.pushed, ['factory/issue-1']);
@@ -3978,11 +4004,19 @@ describe('embedded images', () => {
   });
 });
 
-test('the run log names the way setup takes each private source, the page\'s choice marked (ADR 0012)', async () => {
+test('the run log names the way setup takes each private source, the page\'s choice marked (ADR 0013)', async () => {
   const d = fakes({ agent: [gate(40)] }), logs = [];
   d.deps.log = (m) => logs.push(m);
   const A = 'https://github.com/o/lib-a', B = 'https://github.com/o/lib-b';
   d.deps.cfg = { ...d.deps.cfg, privateSources: [{ url: A, via: 'mirror' }, { url: B, via: 'mirror' }], privateSourceWays: { [B]: 'token' } };
   await runItem(issue, 'implement', d.deps, 4201);
   assert.deepEqual(logs.filter((m) => m.includes('setup takes')), [`#1 setup takes ${A} by mirror`, `#1 setup takes ${B} by token (chosen on the cockpit page)`]);
+});
+
+test("with a bot, the last stop is the bot's, not the owner's", () => {
+  const stop = stopped('implement', 'The agent produced no changes.', 'agent:needs-human');
+  const cfg = { ...config, bot: 'dennis-factory' };
+  const said = (author) => ({ author, body: stop, at: '2026-11-02T10:00:00Z' });
+  assert.equal(lastStopReason({ comments: [said('dennis-factory')] }, cfg), stop);
+  assert.equal(lastStopReason({ comments: [said(config.owner)] }, cfg), '');
 });

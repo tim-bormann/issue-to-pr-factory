@@ -48,7 +48,7 @@ defineProps<{ stats: Stats }>();
     <BaseCard
       as="div"
       class="tile"
-      title="What the runs cost in this period, estimated"
+      title="What the runs cost in this period: an estimate at API list price, not your bill"
     >
       <div class="lbl">
         cost

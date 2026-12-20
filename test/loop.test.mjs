@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config, config as defaults } from './fixtures/config.mjs';
-import { recover, tick, cleanup, acquireLock, preflight, freePort, shortTitle, pollLine, loopState } from '../lib/loop.mjs';
+import { recover, tick, cleanup, acquireLock, preflight, freePort, shortTitle, pollLine, loopState, stopRun, checkLock } from '../lib/loop.mjs';
 import { fakeWorkspace } from './fakes/workspace.mjs';
 import { fakeGh } from './fakes/gh.mjs';
 import { createServer } from 'node:net';
 import scorePad from './fixtures/web-app-target.mjs';
 import { runItem } from '../lib/stages.mjs';
 import { tempDir } from './fakes/tmp.mjs';
-import { reportMerged, clearClosedStops, useOwnerAccount, gitIdentity } from '../lib/loop.mjs';
+import { reportMerged, clearClosedStops, tickTargets, useOwnerAccount, gitIdentity } from '../lib/loop.mjs';
 import { autoMergedOnPull, pullRequest } from '../lib/comments.mjs';
 import { FAKE_ROOT } from './fakes/root.mjs';
 
@@ -18,7 +18,7 @@ const T = '2026-11-01T10:00:00Z', T2 = '2026-11-01T11:00:00Z';
 const issue = (number, o = {}) => ({
   number, kind: 'issue', title: `Issue ${number}`, body: '', author: 'dennis-brutski', bodyEditedAt: null,
   labels: ['agent:implement'], labelEvents: [{ label: 'agent:implement', actor: 'dennis-brutski', at: T }],
-  comments: [], headRef: null, headRepo: null, ...o,
+  comments: [], headRef: null, headRepo: null, assignees: ['dennis-brutski'], ...o,
 });
 const pr = (number, issueNumber) => issue(number, {
   kind: 'pr', labels: ['agent:review'], labelEvents: [{ label: 'agent:review', actor: 'dennis-brutski', at: T }],
@@ -131,6 +131,23 @@ test('recover re-queues every in-progress item', async () => {
   assert.deepEqual(await recover(d.deps), [3]);
   assert.deepEqual(d.labelsRemoved, ['3:agent:in-progress']);
 });
+test("recover re-queues only the in-progress issues assigned to the factory's bot", async () => {
+  const inProgress = ['agent:implement', 'agent:in-progress'];
+  const d = fakes({ candidates: [issue(3, { labels: inProgress, assignees: ['dennis-brutski'] }),
+    issue(4, { labels: inProgress, assignees: ['tim-factory'] }), issue(6, { labels: inProgress, assignees: [] })] });
+  assert.deepEqual(await recover(d.deps), [3]);
+  assert.deepEqual(d.labelsRemoved, ['3:agent:in-progress']);
+});
+test("tick leaves an issue assigned to another bot, or to nobody, alone and says why once", async () => {
+  const d = fakes({ candidates: [issue(3, { assignees: ['tim-factory'] }), issue(4, { assignees: [] }), issue(5, { assignees: ['dennis-brutski'] })] });
+  const state = loopState();
+  assert.deepEqual(await tick(d.deps, new Map(), state), [5]);
+  assert.deepEqual(d.logs.filter((l) => l.includes('not assigned')), ['#3 not assigned to dennis-brutski', '#4 not assigned to dennis-brutski']);
+  await tick(d.deps, new Map(), state);
+  assert.equal(d.logs.filter((l) => l.includes('not assigned')).length, 2);
+  assert.deepEqual(d.labelsAdded, []);
+  assert.deepEqual(d.comments, []);
+});
 test('parked item is not picked up again on the next tick', async () => {
   const d = fakes({ candidates: [issue(3, { labels: ['agent:implement', 'agent:needs-human'] })] });
   assert.deepEqual(await tick(d.deps, new Map()), []);
@@ -194,7 +211,7 @@ test('preflight passes when everything is in place', async () =>
   assert.equal(await preflight(fakes().deps), undefined));
 test('preflight fails closed when the sandbox probe fails', async () =>
   assert.rejects(preflight({ ...fakes({ failing: ['bwrap'] }).deps, platform: 'linux' }), /sandbox/i));
-// On Windows there is no bwrap: the factory's own account is the boundary (ADR 0013).
+// On Windows there is no bwrap: the factory's own account is the boundary (ADR 0014).
 test('on Windows preflight does not ask for bwrap', async () => {
   const d = fakes({ failing: ['bwrap'] });
   assert.equal(await preflight({ ...d.deps, platform: 'win32' }), undefined);
@@ -205,7 +222,7 @@ const ADMIN = STANDARD + '"BUILTIN\\Administrators","Alias","S-1-5-32-544","Grou
 test('on Windows preflight passes for a standard account', async () =>
   assert.equal(await preflight({ ...fakes({ stdout: { whoami: STANDARD } }).deps, platform: 'win32' }), undefined));
 test('on Windows preflight refuses an administrator, even unelevated', async () =>
-  assert.rejects(preflight({ ...fakes({ stdout: { whoami: ADMIN } }).deps, platform: 'win32' }), /runs as an administrator.*docs\/adr\/0013/));
+  assert.rejects(preflight({ ...fakes({ stdout: { whoami: ADMIN } }).deps, platform: 'win32' }), /runs as an administrator.*docs\/adr\/0014/));
 test('on Windows preflight refuses when the groups cannot be read', async () =>
   assert.rejects(preflight({ ...fakes({ failing: ['whoami'] }).deps, platform: 'win32' }), /whoami \/groups. failed; is Windows. own whoami first on PATH\?\): nope/));
 test('elsewhere preflight does not ask for the groups', async () =>
@@ -222,6 +239,26 @@ test('preflight fails when gh is logged in as someone else', async () =>
   assert.rejects(preflight(fakes({ login: 'mallory' }).deps), /mallory/));
 test('the wrong-login error points to Getting started in the README', async () =>
   assert.rejects(preflight(fakes({ login: 'mallory' }).deps), /see "Getting started" in the README/));
+describe('preflight with a bot', () => {
+  const withBot = (bot, owner) => {
+    const d = fakes({ login: bot });
+    d.deps.cfg = { ...config, bot: 'dennis-factory', botGhDir: '/home/me/.config/gh/factory' };
+    d.deps.ownerGh = { authenticatedLogin: async () => owner };
+    return d.deps;
+  };
+  test("passes when the person's gh is the owner and the bot folder's gh is the bot", async () =>
+    assert.equal(await preflight(withBot('dennis-factory', 'dennis-brutski')), undefined));
+  test("names the bot and its folder when the bot folder's gh is someone else", async () => {
+    const e = await preflight(withBot('dennis-brutski', 'dennis-brutski')).catch((x) => x);
+    assert.match(e.message, /logged in as dennis-brutski, not dennis-factory/);
+    assert.match(e.message, /GH_CONFIG_DIR=\/home\/me\/\.config\/gh\/factory gh auth login/);
+  });
+  test("names the owner when the person's gh is someone else", async () => {
+    const e = await preflight(withBot('dennis-factory', 'mallory')).catch((x) => x);
+    assert.match(e.message, /gh is logged in as mallory, not dennis-brutski/);
+    assert.match(e.message, /owner in local\.mjs/);
+  });
+});
 test('a park is logged once, with every line of its reason', async () => {
   const d = fakes({ candidates: [issue(9)] });
   d.deps.runItem = async () => ({ outcome: 'parked', detail: 'touches protected files:\n- test/a.test.js\n- test/b.test.js' });
@@ -250,7 +287,7 @@ describe('conflicting pull requests', () => {
   const issue = (number, o = {}) => ({
     number, kind: 'issue', title: `Issue ${number}`, body: '', author: 'dennis-brutski', bodyEditedAt: null,
     labels: ['agent:implement'], labelEvents: [{ label: 'agent:implement', actor: 'dennis-brutski', at: T }],
-    comments: [], headRef: null, headRepo: null, mergeable: null, ...o,
+    comments: [], headRef: null, headRepo: null, mergeable: null, assignees: ['dennis-brutski'], ...o,
   });
   const pr = (number, issueNumber, o = {}) => issue(number, {
     kind: 'pr', labels: [], labelEvents: [], headRef: `factory/issue-${issueNumber}`,
@@ -459,7 +496,7 @@ describe('free port', () => {
   const issue = (number) => ({
     number, kind: 'issue', title: `Issue ${number}`, body: '', author: 'dennis-brutski', bodyEditedAt: null,
     labels: ['agent:implement'], labelEvents: [{ label: 'agent:implement', actor: 'dennis-brutski', at: '2026-11-01T10:00:00Z' }],
-    comments: [], headRef: null, headRepo: null,
+    comments: [], headRef: null, headRepo: null, assignees: ['dennis-brutski'],
   });
   const canBind = (port) => new Promise((resolve) => {
     const s = createServer();
@@ -616,7 +653,7 @@ describe('issue titles', () => {
   const issue = (number, o = {}) => ({
     number, kind: 'issue', title: '', body: '', author: 'dennis-brutski', bodyEditedAt: null,
     labels: ['agent:implement'], labelEvents: [{ label: 'agent:implement', actor: 'dennis-brutski', at: T }],
-    comments: [], headRef: null, headRepo: null, ...o,
+    comments: [], headRef: null, headRepo: null, assignees: ['dennis-brutski'], ...o,
   });
 
   async function startLog(item) {
@@ -782,6 +819,14 @@ describe('usage limit', () => {
     assert.deepEqual(d.labelsAdded, []);
   });
 
+  test('the wait line is the factory\'s: it goes to factoryLog, not to the target\'s log', async () => {
+    const { d } = limited([at('seven_day', new Date(2026, 11, 3, 9, 5).getTime())], { candidates: [issue(3)] });
+    const factory = [];
+    await ticked({ ...d, deps: { ...d.deps, factoryLog: (m) => factory.push(m) } }, new Map());
+    assert.deepEqual(factory, ['usage limit reached; waiting until 2026-12-03 09:05']);
+    assert.deepEqual(d.logs.filter((l) => l.includes('waiting until')), []);
+  });
+
   test('the weekly limit without its own reset time waits for the plan lookup\'s weekly reset', async () => {
     const week = NOW + 3 * 24 * 3600_000;
     const { d, clock } = limited([at('seven_day', null)], { candidates: [issue(3)] });
@@ -830,7 +875,7 @@ describe('usage limit', () => {
   });
 
   test('loopState starts with no wait and no waiting issues', () => {
-    assert.deepEqual(loopState(), { pause: null, waiting: new Set() });
+    assert.deepEqual(loopState(), { pause: null, waiting: new Set(), others: new Set() });
   });
 
   test('the wait and the waiting issues are kept in the loop state, never in deps', async () => {
@@ -963,7 +1008,7 @@ describe('clearClosedStops', () => {
   });
 });
 
-// A target with its own owner: gh acts as that owner when gh holds its login, whatever account is active.
+// gh acts as the owner when gh holds the owner's login, whatever account is active.
 const ownerDeps = ({ active = 'dennis-brutski', owner = 'dennis-brutski', token = 'gho_owner', env: given = {} } = {}) => {
   const env = /** @type {Record<string, string | undefined>} */ (given);
   const calls = [];
@@ -993,6 +1038,13 @@ test('useOwnerAccount keeps a GH_TOKEN that is already set', async () => {
   assert.equal(await useOwnerAccount(o.deps), false);
   assert.equal(o.env.GH_TOKEN, 'mine');
 });
+test("useOwnerAccount leaves gh alone with a bot: GH_TOKEN would go before the bot's folder", async () => {
+  const o = ownerDeps({ active: 'someone-else', owner: 'Acme-Owner' });
+  o.deps.cfg = { ...o.deps.cfg, bot: 'acme-factory', botGhDir: '/home/me/.config/gh/factory' };
+  assert.equal(await useOwnerAccount(o.deps), false);
+  assert.deepEqual(o.calls, []);
+  assert.equal(o.env.GH_TOKEN, undefined);
+});
 test('without a login for the owner gh stays as it is, and preflight refuses', async () => {
   const o = ownerDeps({ active: 'mallory', owner: 'Acme-Owner', token: '' });
   assert.equal(await useOwnerAccount(o.deps), false);
@@ -1007,4 +1059,191 @@ test('gitIdentity returns the identity git resolves for the target', async () =>
 test('gitIdentity refuses to start when git has no identity for the target', async () => {
   for (const id of [{ GIT_AUTHOR_NAME: '', GIT_AUTHOR_EMAIL: 'o@example.invalid' }, { GIT_AUTHOR_NAME: 'Owner', GIT_AUTHOR_EMAIL: '' }])
     await assert.rejects(gitIdentity({ ws: { resolveIdentity: async () => id }, cfg: { ...config, repo: 'acme/app' } }), /no identity for acme\/app/);
+});
+test("preflight says how to log in the bot when its folder's gh is not logged in", async () => {
+  const d = fakes();
+  d.deps.cfg = { ...config, bot: 'dennis-factory', botGhDir: '/home/me/.config/gh/factory' };
+  d.deps.gh.authenticatedLogin = async () => { throw new Error('gh api user failed: not logged in'); };
+  d.deps.ownerGh = { authenticatedLogin: async () => 'dennis-brutski' };
+  await assert.rejects(preflight(d.deps), /may not be logged in as dennis-factory: gh api user failed: not logged in.*GH_CONFIG_DIR=/);
+});
+test("preflight keeps the cause when the bot folder's gh fails", async () => {
+  const d = fakes();
+  d.deps.cfg = { ...config, bot: 'dennis-factory', botGhDir: '/home/me/.config/gh/factory' };
+  d.deps.gh.authenticatedLogin = async () => { throw new Error('gh api user failed: connect ETIMEDOUT'); };
+  d.deps.ownerGh = { authenticatedLogin: async () => 'dennis-brutski' };
+  const e = await preflight(d.deps).catch((x) => x);
+  assert.match(e.message, /connect ETIMEDOUT/);
+  assert.match(e.message, /GH_CONFIG_DIR=\/home\/me\/\.config\/gh\/factory/);
+});
+
+// Several targets in one loop: one bundle per target, and shared limits, usage-limit wait and turns.
+describe('several targets', () => {
+  const NOW = Date.parse('2026-12-18T12:00:00Z');
+  // One bundle per target, each with its own fake GitHub, workspace and runs; `hold` keeps a run going until released.
+  function bundle(target, candidates, o = {}) {
+    const b = { started: [], logs: [], comments: [] };
+    b.bundle = {
+      cfg: { ...config, target, repo: `example/${target}` }, log: (m) => b.logs.push(m), running: new Map(),
+      ws: fakeWorkspace({ listWorktrees: async () => [] }),
+      runItem: async (item) => { b.started.push(item.number); await (o.hold?.(item.number) ?? null); return o.answer?.(item.number) ?? { outcome: 'done' }; },
+      gh: {
+        listCandidates: async () => (typeof candidates === 'function' ? candidates() : candidates), listPullRequests: async () => [], openIssueNumbers: async () => [],
+        comment: async (c, n, body) => { b.comments.push(`${n}:${body}`); },
+      },
+    };
+    return b;
+  }
+  const shared = (o = {}) => ({ maxParallel: () => o.maxParallel ?? 2, now: () => o.clock?.now ?? NOW, factoryLog: () => {}, ...o.deps });
+  const settle = (bs) => Promise.all(bs.flatMap((b) => [...b.bundle.running.values()]));
+  const ticked = async (sh, bs, state) => { const s = await tickTargets(sh, bs.map((b) => b.bundle), state); await settle(bs); return s; };
+  const at = (target, number) => ({ target, item: number });
+
+  test('free slots go to the targets in turns, the one that started longest ago first', async () => {
+    const a = bundle('a', [issue(1), issue(2), issue(3)]), b = bundle('b', [issue(4), issue(5), issue(6)]);
+    const state = loopState(), sh = shared({ maxParallel: 1 });
+    assert.deepEqual(await ticked(sh, [a, b], state), [at('a', 1)]);
+    assert.deepEqual(await ticked(sh, [a, b], state), [at('b', 4)]);
+    assert.deepEqual(await ticked(sh, [a, b], state), [at('a', 1)]);
+  });
+
+  test('several free slots in one poll alternate between the targets', async () => {
+    const a = bundle('a', [issue(1), issue(2), issue(3)]), b = bundle('b', [issue(4), issue(5), issue(6)]);
+    assert.deepEqual(await ticked(shared({ maxParallel: 3 }), [a, b], loopState()), [at('a', 1), at('b', 4), at('a', 2)]);
+  });
+
+  test('a higher priority in one target goes first, whatever the turns say', async () => {
+    const a = bundle('a', [issue(1, { priority: 'Low' })]), b = bundle('b', [issue(9, { priority: 'High' })]);
+    assert.deepEqual(await ticked(shared({ maxParallel: 1 }), [a, b], loopState()), [at('b', 9)]);
+  });
+
+  test('each target keeps its own order: priority, effort, age', async () => {
+    const a = bundle('a', [issue(1, { priority: 'Low' }), issue(2, { priority: 'High', effort: 'High' }), issue(3, { priority: 'High', effort: 'Low' })]);
+    const b = bundle('b', []);
+    assert.deepEqual(await ticked(shared({ maxParallel: 2 }), [a, b], loopState()), [at('a', 3), at('a', 2)]);
+  });
+
+  test('maxParallel counts the runs of both targets, and is read on each poll', async () => {
+    let release;
+    const hold = new Promise((r) => { release = r; });
+    const a = bundle('a', [issue(1)], { hold: () => hold }), b = bundle('b', [issue(4)]);
+    let max = 1;
+    const sh = shared({ deps: { maxParallel: () => max } }), state = loopState();
+    assert.deepEqual(await tickTargets(sh, [a.bundle, b.bundle], state), [at('a', 1)]);
+    assert.deepEqual(await tickTargets(sh, [a.bundle, b.bundle], state), []);
+    max = 2;
+    assert.deepEqual(await tickTargets(sh, [a.bundle, b.bundle], state), [at('b', 4)]);
+    release();
+    await settle([a, b]);
+  });
+
+  test('a usage-limit wait from one target starts nothing in the other until the reset', async () => {
+    const reset = NOW + 3600_000, clock = { now: NOW };
+    let bItems = [];
+    const a = bundle('a', [issue(1)], { answer: () => ({ outcome: 'stopped at the usage limit', limit: { type: 'five_hour', resetsAt: reset } }) });
+    const b = bundle('b', () => bItems);
+    const sh = shared({ maxParallel: 2, clock }), state = loopState();
+    assert.deepEqual(await ticked(sh, [a, b], state), [at('a', 1)]);
+    a.bundle.gh.listCandidates = async () => [];
+    bItems = [issue(4)];
+    clock.now = reset - 1;
+    assert.deepEqual(await ticked(sh, [a, b], state), []);
+    clock.now = reset;
+    assert.deepEqual(await ticked(sh, [a, b], state), [at('b', 4)]);
+  });
+
+  test('#12 running in one target does not stop #12 of the other from starting', async () => {
+    let release;
+    const hold = new Promise((r) => { release = r; });
+    const a = bundle('a', [issue(12)], { hold: () => hold }), b = bundle('b', [issue(12)]);
+    const sh = shared({ maxParallel: 2 }), state = loopState();
+    assert.deepEqual(await tickTargets(sh, [a.bundle], state), [at('a', 12)]);
+    assert.deepEqual(await tickTargets(sh, [a.bundle, b.bundle], state), [at('b', 12)]);
+    assert.ok(a.bundle.running.has(12) && b.bundle.running.has(12));
+    release();
+    await settle([a, b]);
+  });
+
+  test('a target whose list fails is logged and the other still starts', async () => {
+    const a = bundle('a', () => { throw new Error('GitHub is down'); }), b = bundle('b', [issue(4)]);
+    assert.deepEqual(await ticked(shared(), [a, b], loopState()), [at('b', 4)]);
+    assert.deepEqual(a.logs, ['could not list issues: GitHub is down']);
+  });
+
+  test('every target is asked at the same time: a slow list does not hold up the next one', async () => {
+    let answerA;
+    const aList = new Promise((r) => { answerA = r; });
+    let bAsked = false;
+    const a = bundle('a', () => aList), b = bundle('b', () => { bAsked = true; return [issue(4)]; });
+    const poll = ticked(shared(), [a, b], loopState());
+    await new Promise((r) => setImmediate(r));
+    assert.ok(bAsked, "b's list is asked while a's is still going");
+    answerA([issue(1)]);
+    assert.deepEqual(await poll, [at('a', 1), at('b', 4)]);
+  });
+
+  test('a waiting issue is said once per target, with the same number in both', async () => {
+    const waiting = issue(160, { body: '## Depends on\n\n- #151\n' });
+    const a = bundle('a', [waiting]), b = bundle('b', [waiting]);
+    a.bundle.gh.openIssueNumbers = b.bundle.gh.openIssueNumbers = async () => [151, 160];
+    const state = loopState();
+    await ticked(shared(), [a, b], state);
+    await ticked(shared(), [a, b], state);
+    assert.deepEqual([a.logs, b.logs], [['#160 waits for #151'], ['#160 waits for #151']]);
+  });
+
+  test('a halted target is not asked and starts nothing; the other goes on, and what it said is not said again', async () => {
+    const waiting = issue(160, { body: '## Depends on\n\n- #151\n' });
+    const a = bundle('a', [issue(1)]), b = bundle('b', [waiting, issue(4)]);
+    b.bundle.gh.openIssueNumbers = async () => [4, 151, 160];
+    const state = loopState();
+    await ticked(shared(), [a, b], state);
+    a.bundle.halted = () => true;
+    let asked = false;
+    a.bundle.gh.listCandidates = async () => { asked = true; return [issue(1)]; };
+    assert.deepEqual(await ticked(shared(), [a, b], state), [at('b', 4)]);
+    assert.equal(asked, false);
+    assert.deepEqual(b.logs.filter((l) => /waits for/.test(l)), ['#160 waits for #151']);
+  });
+
+  test('a target that halts while the lists are read starts nothing on that poll', async () => {
+    let halted = false;
+    const a = bundle('a', [issue(1)]), b = bundle('b', () => { halted = true; return [issue(4)]; });
+    a.bundle.halted = () => halted;
+    assert.deepEqual(await ticked(shared(), [a, b], loopState()), [at('b', 4)]);
+  });
+
+  test('an error out of one target\'s poll goes to onError with its target; the other still starts', async () => {
+    const a = bundle('a', [issue(1)]), b = bundle('b', [issue(4)]), seen = [];
+    a.bundle.classify = () => { throw new Error('boom'); };
+    const onError = (x, e) => seen.push([x.cfg.target, e.message]);
+    assert.deepEqual(await ticked(shared({ deps: { onError } }), [a, b], loopState()), [at('b', 4)]);
+    assert.deepEqual(seen, [['a', 'boom']]);
+    await assert.rejects(ticked(shared(), [a, b], loopState()), /boom/);
+  });
+
+  test('stopRun stops a run by target and number, or by number alone when one target runs it', () => {
+    const stops = [];
+    const b = (target, running, has = true) => /** @type {any} */ ({ cfg: { target }, running: new Map(running.map((n) => [n, null])),
+      board: { stop: (n) => { if (has) stops.push([target, n]); return has; } } });
+    const all = [b('a', [1, 2]), b('b', [1]), b('c', [7], false)];
+    assert.equal(stopRun(all, 1, 'b'), true);
+    assert.equal(stopRun(all, 2), true);
+    assert.deepEqual(stops, [['b', 1], ['a', 2]]);
+    assert.deepEqual(stopRun(all, 1), ['a', 'b'], 'two targets run #1: it names them and stops none');
+    assert.equal(stopRun(all, 2, 'b'), false);
+    assert.equal(stopRun(all, 1, 'nope'), false);
+    assert.equal(stopRun(all, 9), false);
+    assert.equal(stopRun(all, 7), false, 'a run between sessions has nothing to stop');
+    assert.equal(stops.length, 2);
+  });
+});
+
+test('checkLock throws for a lock a running process holds, and lets a missing or stale one be', () => {
+  const file = join(tempDir('factory-checklock-'), 'factory.lock');
+  checkLock(file);
+  writeFileSync(file, '999999999');
+  checkLock(file);
+  writeFileSync(file, String(process.pid));
+  assert.throws(() => checkLock(file), { message: `already running (pid ${process.pid}). If that process is not the factory, delete ${file} and start again.` });
 });

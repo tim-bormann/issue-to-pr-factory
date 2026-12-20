@@ -3,13 +3,17 @@
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import IssueTag from '../base/IssueTag.vue';
+import RepoTag from '../base/RepoTag.vue';
 import StatusDot from '../base/StatusDot.vue';
 import { useNow } from '../../composables/useNow';
+import { useRepoLink } from '../../composables/useRepoLink';
+import { useShownInbox } from '../../composables/useShownInbox';
 import { useShownRun } from '../../composables/useShownRun';
 import { ago } from '../../model/format';
 import { queuedWait } from '../../model/inbox';
-import { endTime, useCockpitStore } from '../../stores/cockpit';
+import { endTime, runKey, useCockpitStore } from '../../stores/cockpit';
 import { useInboxStore } from '../../stores/inbox';
+import { useReposStore } from '../../stores/repos';
 import type { Run } from '../../types';
 import NavLinks from './NavLinks.vue';
 
@@ -18,18 +22,35 @@ const inbox = useInboxStore();
 const now = useNow();
 const route = useRoute();
 const shown = useShownRun();
+const repos = useReposStore();
+const link = useRepoLink();
+// A run's row on Live names its target too when several are served, so #12 of one is not #12 of another.
+const liveLink = (r: Run) => link('/live', { run: String(r.issue), ...(repos.several && r.target ? { target: r.target } : {}) });
 // On Live, the run the screen shows is the active row.
-const activeIssue = computed(() => (route.name === 'live' ? shown.value?.issue : undefined));
+const activeKey = computed(() => (route.name === 'live' && shown.value ? runKey(shown.value) : undefined));
 
-const running = computed(() => store.runningOldestFirst);
-const newest = (keep: (r: Run) => boolean) => store.endedNewestFirst.filter(keep).slice(0, 3);
+// Only what the repo filter keeps.
+const { running, queued } = useShownInbox();
+const newest = (keep: (r: Run) => boolean) => store.endedNewestFirst.filter((r) => repos.shows(r.target) && keep(r)).slice(0, 3);
 // A stopped run whose issue is queued again was answered: it no longer waits for the owner.
-const answered = (r: Run) => r.status !== 'done' && inbox.queuedAs(r.issue) !== undefined;
-// A parked or failed run is not finished, so it gets its own list. An answered one is shown under Queued.
+const answered = (r: Run) => r.status !== 'done' && inbox.queuedAs(r.issue, r.target) !== undefined;
+// A stopped run whose issue was closed, say finished by hand, no longer waits for the owner either.
+// Until the inbox is read, nobody knows which issues are open: every stopped run is shown. A run's issue is looked up in
+// its own target's open issues; a run whose lines name no target, in every target's.
+const isOpen = (open: Record<string, number[]>, r: Run) =>
+  (r.target === undefined ? Object.values(open).flat() : open[r.target] ?? []).includes(r.issue);
+const closed = (r: Run) => r.status !== 'done' && inbox.inbox !== null && !isOpen(inbox.inbox.open, r);
+// A parked or failed run is not finished, so it gets its own list. An answered one is shown under Queued, a closed one nowhere.
 const endedSections = computed(() => [
-  { key: 'stopped', label: 'Stopped', runs: newest((r) => r.status !== 'done' && !answered(r)) },
+  { key: 'stopped', label: 'Stopped', runs: newest((r) => r.status !== 'done' && !answered(r) && !closed(r)) },
   { key: 'finished', label: 'Finished', runs: newest((r) => r.status === 'done') },
 ]);
+// How many targets the factory knows, and how many are paused; nothing before they are read.
+const targetCount = computed(() => {
+  if (!repos.list) return '';
+  const paused = repos.list.filter((t) => t.state === 'paused').length;
+  return `${repos.list.length}${paused ? ` · ${paused} paused` : ''}`;
+});
 // While connecting: Running gets two placeholder rows, Queued one, each with its title's width in percent.
 const SKELETON = [{ label: 'Running', widths: [80, 60] }, { label: 'Queued', widths: [60] }];
 // Until the inbox is read, nobody knows what is queued: the count shows a dash and no "empty" line.
@@ -82,10 +103,10 @@ const tones = { running: 'run', done: 'done', parked: 'wait', failed: 'fail' } a
         </div>
         <RouterLink
           v-for="r in running"
-          :key="r.issue"
+          :key="runKey(r)"
           class="rrow"
-          :class="{ active: r.issue === activeIssue }"
-          :to="{ path: '/live', query: { run: String(r.issue) } }"
+          :class="{ active: runKey(r) === activeKey }"
+          :to="liveLink(r)"
           :title="`Show #${r.issue} on Live`"
         >
           <StatusDot tone="run" />
@@ -94,7 +115,7 @@ const tones = { running: 'run', done: 'done', parked: 'wait', failed: 'fail' } a
               <IssueTag :issue="r.issue" /><span class="rr-title">{{ r.title }}</span>
             </div>
             <div class="rr-meta">
-              <span class="mono dim">{{ r.stage }}</span><template v-if="r.step">
+              <RepoTag :target="r.target" /> <span class="mono dim">{{ r.stage }}</span><template v-if="r.step">
                 · {{ r.step }}
               </template>
             </div>
@@ -114,11 +135,11 @@ const tones = { running: 'run', done: 'done', parked: 'wait', failed: 'fail' } a
       </section>
       <section data-section="queued">
         <div class="rail-h">
-          <span class="lbl">Queued</span><span class="mono faint count">{{ known ? inbox.queued.length : '—' }}</span>
+          <span class="lbl">Queued</span><span class="mono faint count">{{ known ? queued.length : '—' }}</span>
         </div>
         <a
-          v-for="q in inbox.queued"
-          :key="q.number"
+          v-for="q in queued"
+          :key="`${q.target}#${q.number}`"
           class="rrow"
           :href="q.url"
           target="_blank"
@@ -130,11 +151,13 @@ const tones = { running: 'run', done: 'done', parked: 'wait', failed: 'fail' } a
             <div class="rr-t">
               <IssueTag :issue="q.number" /><span class="rr-title">{{ q.title }}</span>
             </div>
-            <div class="rr-meta wait">{{ queuedWait(q) }}</div>
+            <div class="rr-meta">
+              <RepoTag :target="q.target" /> <span class="wait">{{ queuedWait(q) }}</span>
+            </div>
           </div>
         </a>
         <div
-          v-if="known && !inbox.queued.length"
+          v-if="known && !queued.length"
           class="faint none"
         >
           empty
@@ -150,9 +173,9 @@ const tones = { running: 'run', done: 'done', parked: 'wait', failed: 'fail' } a
         </div>
         <RouterLink
           v-for="r in s.runs"
-          :key="r.issue"
+          :key="runKey(r)"
           class="rrow ended"
-          :to="`/history/${r.issue}`"
+          :to="link(repos.pathTo('history', r.issue, r.target))"
           :title="`Open the history of #${r.issue}`"
         >
           <StatusDot :tone="tones[r.status]" />
@@ -161,7 +184,7 @@ const tones = { running: 'run', done: 'done', parked: 'wait', failed: 'fail' } a
               <IssueTag :issue="r.issue" /><span class="rr-title dim">{{ r.title }}</span>
             </div>
             <div class="rr-meta">
-              <span class="mono dim">{{ r.stage }}</span><template v-if="r.end">
+              <RepoTag :target="r.target" /> <span class="mono dim">{{ r.stage }}</span><template v-if="r.end">
                 · {{ r.end }}
               </template>
             </div>
@@ -179,7 +202,10 @@ const tones = { running: 'run', done: 'done', parked: 'wait', failed: 'fail' } a
         </div>
       </section>
     </div>
-    <NavLinks :waiting="inbox.count" />
+    <NavLinks
+      :waiting="inbox.count"
+      :targets="targetCount"
+    />
   </nav>
 </template>
 
@@ -198,7 +224,7 @@ const tones = { running: 'run', done: 'done', parked: 'wait', failed: 'fail' } a
 .rr-t{display:flex;gap:.4rem;align-items:baseline;min-width:0}
 .rr-title{font-size:var(--t-sm);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .rr-meta{font-size:var(--t-xs);color:var(--text-3);margin-top:.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rr-meta.wait{color:var(--wait)}
+.rr-meta .wait{color:var(--wait)}
 .when{font-size:var(--t-xs);padding-top:.15rem}
 .rrow.still{cursor:default}.rrow.still:hover{background:transparent}
 .rail .sk{background:var(--line-2)}
